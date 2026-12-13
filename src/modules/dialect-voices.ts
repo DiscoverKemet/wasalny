@@ -208,6 +208,12 @@ export interface DialectCopy {
   approachingWarning: (label: string, dirPhrase: string) => string;
   closeObstaclePrefix: string;
   aheadPrefix: string;
+  checkingMoney: string;
+  checkingMedicine: string;
+  checkingColor: string;
+  sendingSos: string;
+  sosNoContacts: string;
+  smartVisionError: string;
 }
 
 const EG_COPY: DialectCopy = {
@@ -261,10 +267,10 @@ const EG_COPY: DialectCopy = {
   contactMissingShort: 'ملقتش الاسم ده، قول احفظ رقم وبعدين الاسم والرقم عشان أضيفه.',
   speedUp: 'سرّعت الصوت شوية.',
   speedDown: 'بطّأت الصوت شوية.',
-  help: 'كل حاجة هنا بالصوت: قول شغّل المساعد، أو إيه اللي قدامي، أو اقرأ النص، أو غيّر اللهجة خليجي، أو غير الصوت لكريم، أو اتصل بأمي، أو أوقف.',
+  help: 'كل حاجة هنا بالصوت: قول شغّل المساعد، إيه اللي قدامي، اقرأ النص، كام دي للفلوس، اقرأ الدواء، اللون إيه، أو نجدة لإرسال موقعك.',
   unknownCommand: (t) =>
-    `سمعت: «${t}». قول: شغّل المساعد، أو إيه اللي قدامي، أو اقرأ النص، أو غيّر اللهجة، أو مساعدة.`,
-  listeningOnceCaption: 'أنا سامعك دلوقتي... قول: إيه اللي قدامي، اقرأ النص، اتصل بـ...، أو أوقف.',
+    `سمعت: «${t}». قول: شغّل المساعد، إيه اللي قدامي، اقرأ النص، كام دي، اقرأ الدواء، اللون إيه، أو نجدة.`,
+  listeningOnceCaption: 'أنا سامعك دلوقتي... قول: إيه اللي قدامي، اقرأ النص، كام دي، اقرأ الدواء، أو نجدة.',
   handsFreeOn: 'الاستماع المستمر شغال دلوقتي من غير لمس.',
   handsFreeOff: 'وقفت الاستماع المستمر.',
   modeLive: 'وضع المساعد المباشر. قول شغّل المساعد أو دوس تشغيل.',
@@ -281,6 +287,12 @@ const EG_COPY: DialectCopy = {
   approachingWarning: (label, dir) => `حاسب! في ${label} بيقرب بسرعة ${dir}.`,
   closeObstaclePrefix: 'خلي بالك،',
   aheadPrefix: 'قدامك',
+  checkingMoney: 'بفحص العملة اللي قدام الكاميرا دلوقتي...',
+  checkingMedicine: 'بقرا علبة الدواء وتاريخ الصلاحية...',
+  checkingColor: 'بشوف اللون وحالة الإضاءة دلوقتي...',
+  sendingSos: 'بحدد موقعك الحالي وبجهز رسالة الطوارئ...',
+  sosNoContacts: 'مفيش أرقام محفوظة للطوارئ. قول: احفظ رقم أمي والرقم الأول، أو ضيف رقم من جهات الاتصال.',
+  smartVisionError: 'معرفتش أوصل للتحليل الدقيق دلوقتي، جرب تثبت الكاميرا أو تتأكد من الإنترنت.',
 };
 
 const SA_COPY: DialectCopy = {
@@ -452,6 +464,12 @@ const MSA_COPY: DialectCopy = {
   approachingWarning: (label, dir) => `احترس! ${label} يقترب بسرعة ${dir}.`,
   closeObstaclePrefix: 'انتبه،',
   aheadPrefix: 'أمامك',
+  checkingMoney: 'جاري فحص العملة النقدية أمام الكاميرا...',
+  checkingMedicine: 'جاري قراءة علبة الدواء وتاريخ الصلاحية...',
+  checkingColor: 'جاري فحص اللون وحالة الإضاءة...',
+  sendingSos: 'جاري تحديد موقعك الحالي لإرسال رسالة الطوارئ...',
+  sosNoContacts: 'لا توجد أرقام طوارئ محفوظة. قل احفظ رقم ثم الاسم والرقم لإضافة جهة اتصال.',
+  smartVisionError: 'تعذر إتمام الفحص الدقيق الآن، يرجى تثبيت الكاميرا أو التحقق من الاتصال.',
 };
 
 export function getDialectCopy(dialect: ArabicDialect): DialectCopy {

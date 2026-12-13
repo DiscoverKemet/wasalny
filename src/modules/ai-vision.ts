@@ -131,9 +131,9 @@ export async function ensureVisionModel(): Promise<cocoSsd.ObjectDetection> {
       .then(async () => {
         const coco = await import('@tensorflow-models/coco-ssd');
         try {
-          return await coco.load({base: 'mobilenet_v2'});
-        } catch {
           return await coco.load({base: 'lite_mobilenet_v2'});
+        } catch {
+          return await coco.load({base: 'mobilenet_v2'});
         }
       })
       .then((model) => {
@@ -303,7 +303,7 @@ export class SceneTracker {
     const isLowLight = avgBrightness < 26;
 
     const model = await ensureVisionModel();
-    const predictions = await model.detect(videoElement, 7, 0.5);
+    const predictions = await model.detect(videoElement, 6, 0.42);
 
     const frameW = videoElement.videoWidth;
     const frameH = videoElement.videoHeight;
@@ -415,8 +415,8 @@ export class SceneTracker {
     const shouldAnnounce =
       forceAnnounce ||
       isApproachingFast ||
-      (hasCloseObstacle && (sceneChanged || elapsed >= Math.min(2400, announceIntervalMs))) ||
-      (sceneChanged && elapsed >= 1200) ||
+      (hasCloseObstacle && (sceneChanged || elapsed >= Math.min(1500, announceIntervalMs))) ||
+      (sceneChanged && elapsed >= 650) ||
       elapsed >= announceIntervalMs;
 
     if (shouldAnnounce) {

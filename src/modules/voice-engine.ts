@@ -10,6 +10,10 @@ import {normalizeArabicForMatch, sanitizePhone, sanitizeText} from './storage';
 export type VoiceCommandType =
   | 'describe'
   | 'read_ocr'
+  | 'identify_money'
+  | 'read_medicine'
+  | 'detect_color_light'
+  | 'emergency_sos'
   | 'start_live'
   | 'stop'
   | 'call_contact'
@@ -604,6 +608,42 @@ class VoiceEngine {
     }
     if (norm.includes('جهز وضع الطيران') || norm.includes('حمل النماذج') || norm.includes('بدون نت')) {
       return {type: 'preload_offline', rawTranscript: clean};
+    }
+
+    // 11b. Emergency SOS ("نجدة", "طوارئ", "ابعت مكاني", "أنا تايه")
+    if (
+      ['نجده', 'طوارئ', 'ابعت مكاني', 'ابعث مكاني', 'مكاني فين', 'انا تايه', 'sos', 'اس او اس'].some(
+        (k) => norm.includes(k),
+      )
+    ) {
+      return {type: 'emergency_sos', rawTranscript: clean};
+    }
+
+    // 11c. Identify Money / Banknotes ("كام دي", "فلوس", "العملة", "كام جنيه")
+    if (
+      ['فلوس', 'نقود', 'عمله', 'العمله', 'ورقه بكام', 'كام دي', 'كام جنيه', 'كام ريال', 'عد الفلوس'].some(
+        (k) => norm.includes(k),
+      )
+    ) {
+      return {type: 'identify_money', rawTranscript: clean};
+    }
+
+    // 11d. Read Medicine / Expiry / Barcode ("اقرأ الدوا", "علبة الدواء", "تاريخ الصلاحية", "الباركود")
+    if (
+      ['دواء', 'دوا', 'علاج', 'صلاحيه', 'الصلاحيه', 'الانتهاء', 'باركود', 'الباركود'].some((k) =>
+        norm.includes(k),
+      )
+    ) {
+      return {type: 'read_medicine', rawTranscript: clean};
+    }
+
+    // 11e. Detect Color & Room Lighting ("اللون إيه", "لونه إيه", "النور شغال", "الإضاءة")
+    if (
+      ['لون', 'لونه', 'لونها', 'الوان', 'النور شغال', 'الاضاءه', 'الضو'].some((k) =>
+        norm.includes(k),
+      )
+    ) {
+      return {type: 'detect_color_light', rawTranscript: clean};
     }
 
     // 12. Read OCR Text

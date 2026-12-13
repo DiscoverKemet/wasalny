@@ -1,0 +1,239 @@
+import type {ArabicDialect} from './dialect-voices';
+
+export type SmartVisionMode = 'money' | 'medicine';
+
+export function captureVideoFrameBase64(videoElement: HTMLVideoElement): {
+  imageBase64: string;
+  mimeType: string;
+} {
+  if (videoElement.readyState < 2 || videoElement.videoWidth === 0) {
+    throw new Error('الكاميرا لسه بتفتح، جرب بعد ثانية.');
+  }
+
+  const maxW = 960;
+  const scale = Math.min(1, maxW / videoElement.videoWidth);
+  const width = Math.max(1, Math.round(videoElement.videoWidth * scale));
+  const height = Math.max(1, Math.round(videoElement.videoHeight * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('تعذر تجهيز الصورة من الكاميرا.');
+  }
+
+  ctx.drawImage(videoElement, 0, 0, width, height);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+  const imageBase64 = dataUrl.split(',')[1] ?? '';
+  if (!imageBase64) {
+    throw new Error('تعذر التقاط صورة واضحة.');
+  }
+
+  return {imageBase64, mimeType: 'image/jpeg'};
+}
+
+export async function detectBarcodeFromVideo(
+  videoElement: HTMLVideoElement,
+): Promise<string | null> {
+  const win = window as unknown as {
+    BarcodeDetector?: new (opts?: {formats?: string[]}) => {
+      detect(source: HTMLVideoElement): Promise<Array<{rawValue?: string}>>;
+    };
+  };
+
+  if (!win.BarcodeDetector || videoElement.readyState < 2 || videoElement.videoWidth === 0) {
+    return null;
+  }
+
+  try {
+    const detector = new win.BarcodeDetector({
+      formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'qr_code'],
+    });
+    const barcodes = await detector.detect(videoElement);
+    const val = barcodes[0]?.rawValue?.trim();
+    return val || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function analyzeWithServerVision(
+  videoElement: HTMLVideoElement,
+  mode: SmartVisionMode,
+  dialect: ArabicDialect,
+): Promise<string> {
+  const {imageBase64, mimeType} = captureVideoFrameBase64(videoElement);
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 14000);
+
+  try {
+    const res = await fetch('/api/vision', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({imageBase64, mimeType, mode, dialect}),
+      signal: controller.signal,
+    });
+
+    const data = (await res.json().catch(() => ({}))) as {text?: string; error?: string};
+    if (!res.ok || !data.text) {
+      throw new Error(data.error ?? 'تعذر تحليل الصورة الآن.');
+    }
+    return data.text;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function rgbToHsv(r: number, g: number, b: number): {h: number; s: number; v: number} {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+
+  let h = 0;
+  if (d !== 0) {
+    if (max === rn) h = ((gn - bn) / d) % 6;
+    else if (max === gn) h = (bn - rn) / d + 2;
+    else h = (rn - gn) / d + 4;
+    h *= 60;
+    if (h < 0) h += 360;
+  }
+
+  const s = max === 0 ? 0 : d / max;
+  return {h, s, v: max};
+}
+
+function classifyColorAr(r: number, g: number, b: number): string {
+  const {h, s, v} = rgbToHsv(r, g, b);
+
+  if (v < 0.16) return 'أسود';
+  if (s < 0.14) {
+    if (v > 0.78) return 'أبيض';
+    if (v > 0.45) return 'رمادي فاتح';
+    return 'رمادي غامق';
+  }
+  if (s < 0.3 && v > 0.65 && h >= 20 && h <= 55) return 'بيج';
+
+  if (h < 15 || h >= 345) return v < 0.45 ? 'عنابي أو أحمر غامق' : 'أحمر';
+  if (h < 38) return v < 0.48 ? 'بني' : 'برتقالي';
+  if (h < 68) return 'أصفر';
+  if (h < 160) return v < 0.42 ? 'أخضر غامق' : 'أخضر';
+  if (h < 195) return 'سماوي أو فيروزي';
+  if (h < 255) return v < 0.42 ? 'كحلي أو أزرق غامق' : 'أزرق';
+  if (h < 295) return 'بنفسجي';
+  return 'وردي أو زهري';
+}
+
+export function analyzeColorAndLightFromVideo(
+  videoElement: HTMLVideoElement,
+  dialect: ArabicDialect,
+): string {
+  if (videoElement.readyState < 2 || videoElement.videoWidth === 0) {
+    throw new Error('الكاميرا لسه بتفتح، جرب بعد ثانية.');
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 48;
+  const ctx = canvas.getContext('2d', {willReadFrequently: true});
+  if (!ctx) {
+    throw new Error('تعذر فحص اللون والإضاءة.');
+  }
+
+  ctx.drawImage(videoElement, 0, 0, 64, 48);
+  const fullData = ctx.getImageData(0, 0, 64, 48).data;
+
+  // Overall frame brightness
+  let totalLuma = 0;
+  for (let i = 0; i < fullData.length; i += 4) {
+    totalLuma += 0.299 * fullData[i] + 0.587 * fullData[i + 1] + 0.114 * fullData[i + 2];
+  }
+  const avgLuma = totalLuma / (fullData.length / 4);
+
+  // Center 20x16 ROI average color
+  const centerData = ctx.getImageData(22, 16, 20, 16).data;
+  let rSum = 0;
+  let gSum = 0;
+  let bSum = 0;
+  const pxCount = centerData.length / 4;
+  for (let i = 0; i < centerData.length; i += 4) {
+    rSum += centerData[i];
+    gSum += centerData[i + 1];
+    bSum += centerData[i + 2];
+  }
+
+  const colorAr = classifyColorAr(rSum / pxCount, gSum / pxCount, bSum / pxCount);
+
+  if (dialect === 'sa') {
+    const light =
+      avgLuma < 32
+        ? 'الإضاءة مطفية أو ضعيفة مرة'
+        : avgLuma < 95
+          ? 'الإضاءة متوسطة'
+          : 'النور شغال والإضاءة قوية';
+    return `اللون اللي قدام الكاميرا تقريباً ${colorAr}، و${light}.`;
+  }
+  if (dialect === 'lb') {
+    const light =
+      avgLuma < 32
+        ? 'الضو مطفي أو خفيف كتير'
+        : avgLuma < 95
+          ? 'الضو متوسط'
+          : 'الضو شغال والإضاءة منيحة';
+    return `اللون اللي قدام الكاميرا تقريباً ${colorAr}، و${light}.`;
+  }
+  if (dialect === 'ma') {
+    const light =
+      avgLuma < 32
+        ? 'الضو طافي ولا قليل بزاف'
+        : avgLuma < 95
+          ? 'الإضاءة متوسطة'
+          : 'الضو شاعل والإضاءة مزيانة';
+    return `اللون اللي قدام الكاميرا تقريباً ${colorAr}، و${light}.`;
+  }
+  if (dialect === 'msa') {
+    const light =
+      avgLuma < 32
+        ? 'الإضاءة منخفضة جداً أو مغلقة'
+        : avgLuma < 95
+          ? 'الإضاءة متوسطة'
+          : 'الإضاءة جيدة ومفتوحة';
+    return `اللون أمام الكاميرا هو ${colorAr}، و${light}.`;
+  }
+
+  const lightEg =
+    avgLuma < 32
+      ? 'النور مطفي أو الإضاءة ضعيفة قوي'
+      : avgLuma < 95
+        ? 'الإضاءة متوسطة'
+        : 'النور شغال والإضاءة كويسة';
+  return `اللون اللي قدام الكاميرا ${colorAr}، و${lightEg}.`;
+}
+
+export function getCurrentLocationUrl(): Promise<{lat: number; lng: number; mapsUrl: string}> {
+  return new Promise((resolve, reject) => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      reject(new Error('تحديد الموقع غير مدعوم في هذا الجهاز.'));
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        resolve({
+          lat,
+          lng,
+          mapsUrl: `https://maps.google.com/?q=${lat},${lng}`,
+        });
+      },
+      () => {
+        reject(new Error('معرفتش أحدد موقعك، اتأكد إن الـ GPS وميزة الموقع مسموح بيهم.'));
+      },
+      {enableHighAccuracy: true, timeout: 9000, maximumAge: 15000},
+    );
+  });
+}

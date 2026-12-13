@@ -1,8 +1,11 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   AudioLines,
+  Banknote,
   Camera,
+  ChevronLeft,
   Eye,
   FileText,
   Globe,
@@ -10,10 +13,14 @@ import {
   Mic,
   MicOff,
   OctagonX,
+  Palette,
   Phone,
+  Pill,
   Plus,
   Settings,
   ShieldAlert,
+  Siren,
+  SlidersHorizontal,
   Volume2,
   Zap,
   ZapOff,
@@ -24,8 +31,8 @@ import {OnboardingView} from './components/OnboardingView';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {SettingsDrawer} from './components/SettingsDrawer';
 import {UiverseAILoader} from './components/uiverse/UiverseAILoader';
+import {UiverseConicPattern} from './components/uiverse/UiverseConicPattern';
 import {UiverseGliderTabs} from './components/uiverse/UiverseGliderTabs';
-import {UiverseRadialMenu} from './components/uiverse/UiverseRadialMenu';
 import {UiverseThemeSwitch} from './components/uiverse/UiverseThemeSwitch';
 import {
   ensureVisionModel,
@@ -47,6 +54,12 @@ import {
 } from './modules/dialect-voices';
 import {ensureOCRWorker, isOCRWorkerReady, readTextFromVideo} from './modules/ocr-reader';
 import {
+  analyzeColorAndLightFromVideo,
+  analyzeWithServerVision,
+  detectBarcodeFromVideo,
+  getCurrentLocationUrl,
+} from './modules/smart-tools';
+import {
   findMatchingContact,
   loadSettings,
   sanitizePhone,
@@ -60,10 +73,14 @@ import {useOnlineStatus} from './modules/usePWAInstall';
 import {voiceEngine, type ParsedVoiceCommand} from './modules/voice-engine';
 
 type CameraMode = 'live' | 'ocr' | 'describe';
+type ExtraPanelTab = 'voice' | 'shortcuts' | 'contacts' | 'offline';
+type AppPage = 'camera' | 'extras';
 
 export default function App() {
   const [settings, setSettings] = useState<UserSettings>(() => loadSettings());
   const [activeMode, setActiveMode] = useState<CameraMode>('live');
+  const [activeExtraTab, setActiveExtraTab] = useState<ExtraPanelTab>('voice');
+  const [activePage, setActivePage] = useState<AppPage>('camera');
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isContactsOpen, setIsContactsOpen] = useState(false);
@@ -290,7 +307,7 @@ export default function App() {
     if (isLiveRef.current) {
       loopTimerRef.current = window.setTimeout(() => {
         void runLiveDetectionStep();
-      }, 600);
+      }, 180);
     }
   }, [drawDetectionsOverlay]);
 
@@ -345,7 +362,7 @@ export default function App() {
         voiceEngine.speak(first.summaryAr, {rate: settingsRef.current.speechRate});
         loopTimerRef.current = window.setTimeout(() => {
           void runLiveDetectionStep();
-        }, 650);
+        }, 180);
       }
     }
   }, [drawDetectionsOverlay, ensureCameraRunning, runLiveDetectionStep, stopAllActivity]);
@@ -369,7 +386,7 @@ export default function App() {
       setVisionCached(true);
       if (videoRef.current) {
         if (!wasLive) {
-          await new Promise((r) => setTimeout(r, 320));
+          await new Promise((r) => setTimeout(r, 120));
         }
         const analysis = await trackerRef.current.analyzeFrame(
           videoRef.current,
@@ -440,6 +457,142 @@ export default function App() {
       }
     }
   }, [ensureCameraRunning, isReadingOCR, runLiveDetectionStep]);
+
+  const handleSmartVision = useCallback(
+    async (mode: 'money' | 'medicine') => {
+      const copy = getDialectCopy(settingsRef.current.dialect);
+      triggerHaptic(45, settingsRef.current.vibrationEnabled);
+      setActivePage('camera');
+
+      const wasLive = isLiveRef.current;
+      if (wasLive && loopTimerRef.current !== null) {
+        window.clearTimeout(loopTimerRef.current);
+        loopTimerRef.current = null;
+      }
+
+      const startLabel = mode === 'money' ? copy.checkingMoney : copy.checkingMedicine;
+      setIsLoadingModel(true);
+      setCaptionText(startLabel);
+      voiceEngine.speak(startLabel, {rate: settingsRef.current.speechRate});
+
+      const camOk = await ensureCameraRunning();
+      if (!camOk) {
+        setIsLoadingModel(false);
+        return;
+      }
+
+      try {
+        if (!wasLive) {
+          await new Promise((r) => setTimeout(r, 220));
+        }
+
+        if (!videoRef.current) return;
+
+        let barcodeInfo = '';
+        if (mode === 'medicine') {
+          const code = await detectBarcodeFromVideo(videoRef.current);
+          if (code) {
+            barcodeInfo = `الباركود رقم ${code}. `;
+          }
+        }
+
+        if (navigator.onLine) {
+          const resultText = await analyzeWithServerVision(
+            videoRef.current,
+            mode,
+            settingsRef.current.dialect,
+          );
+          const fullMsg = `${barcodeInfo}${resultText}`.trim();
+          setCaptionText(fullMsg);
+          triggerHaptic([40, 40], settingsRef.current.vibrationEnabled);
+          voiceEngine.speak(fullMsg, {rate: settingsRef.current.speechRate});
+        } else if (mode === 'medicine') {
+          await ensureOCRWorker();
+          setOcrCached(true);
+          const ocrResult = await readTextFromVideo(videoRef.current, settingsRef.current.dialect);
+          const fullMsg = `${barcodeInfo}${ocrResult.spokenMessageAr}`.trim();
+          setCaptionText(fullMsg);
+          voiceEngine.speak(fullMsg, {rate: settingsRef.current.speechRate});
+        } else {
+          setCaptionText(copy.smartVisionError);
+          voiceEngine.speak(copy.smartVisionError, {rate: settingsRef.current.speechRate});
+        }
+      } catch (err) {
+        const msg = err instanceof Error && err.message ? err.message : copy.smartVisionError;
+        setCaptionText(msg);
+        voiceEngine.speak(msg, {rate: settingsRef.current.speechRate});
+      } finally {
+        setIsLoadingModel(false);
+        if (wasLive && isLiveRef.current) {
+          loopTimerRef.current = window.setTimeout(() => {
+            void runLiveDetectionStep();
+          }, 800);
+        }
+      }
+    },
+    [ensureCameraRunning, runLiveDetectionStep],
+  );
+
+  const handleDetectColorAndLight = useCallback(async () => {
+    const copy = getDialectCopy(settingsRef.current.dialect);
+    triggerHaptic(35, settingsRef.current.vibrationEnabled);
+    setActivePage('camera');
+    setCaptionText(copy.checkingColor);
+
+    const camOk = await ensureCameraRunning();
+    if (!camOk || !videoRef.current) return;
+
+    await new Promise((r) => setTimeout(r, 150));
+    try {
+      const msg = analyzeColorAndLightFromVideo(videoRef.current, settingsRef.current.dialect);
+      setCaptionText(msg);
+      voiceEngine.speak(msg, {rate: settingsRef.current.speechRate});
+    } catch {
+      setCaptionText(copy.describeError);
+      voiceEngine.speak(copy.describeError, {rate: settingsRef.current.speechRate});
+    }
+  }, [ensureCameraRunning]);
+
+  const handleEmergencySOS = useCallback(async () => {
+    const copy = getDialectCopy(settingsRef.current.dialect);
+    triggerHaptic([120, 60, 120, 60, 200], settingsRef.current.vibrationEnabled);
+
+    const emergencyContact = settingsRef.current.contacts[0];
+    if (!emergencyContact) {
+      setCaptionText(copy.sosNoContacts);
+      voiceEngine.speak(copy.sosNoContacts, {rate: settingsRef.current.speechRate});
+      setIsContactsOpen(true);
+      return;
+    }
+
+    setCaptionText(copy.sendingSos);
+    voiceEngine.speak(copy.sendingSos, {rate: settingsRef.current.speechRate});
+
+    const sender = settingsRef.current.userName || 'مستخدم وصلني';
+    const digitsOnly = sanitizePhone(emergencyContact.phone).replace(/\+/g, '');
+
+    try {
+      const {mapsUrl} = await getCurrentLocationUrl();
+      const sosText = `طوارئ من ${sender} عبر تطبيق وصلني! أحتاج مساعدة، ده موقعي الحالي: ${mapsUrl}`;
+      const confirmMsg = `تم تحديد موقعك وبفتح رسالة الطوارئ لـ ${emergencyContact.name}.`;
+      setCaptionText(confirmMsg);
+      voiceEngine.speak(confirmMsg, {
+        rate: settingsRef.current.speechRate,
+        onEnd: () => {
+          window.location.href = `https://wa.me/${digitsOnly}?text=${encodeURIComponent(sosText)}`;
+        },
+      });
+    } catch {
+      const fallbackMsg = `معرفتش أحدد الموقع بدقة، هتصل دلوقتي بـ ${emergencyContact.name}.`;
+      setCaptionText(fallbackMsg);
+      voiceEngine.speak(fallbackMsg, {
+        rate: settingsRef.current.speechRate,
+        onEnd: () => {
+          window.location.href = `tel:${sanitizePhone(emergencyContact.phone)}`;
+        },
+      });
+    }
+  }, []);
 
   const initiatePhoneCall = useCallback((contactName: string, phone: string) => {
     const cleanPhone = sanitizePhone(phone);
@@ -579,6 +732,18 @@ export default function App() {
           setActiveMode('ocr');
           void handleReadOCR();
           return;
+        case 'identify_money':
+          void handleSmartVision('money');
+          return;
+        case 'read_medicine':
+          void handleSmartVision('medicine');
+          return;
+        case 'detect_color_light':
+          void handleDetectColorAndLight();
+          return;
+        case 'emergency_sos':
+          void handleEmergencySOS();
+          return;
         case 'start_live':
           setActiveMode('live');
           if (!isLiveRef.current) {
@@ -706,10 +871,13 @@ export default function App() {
     },
     [
       handleDescribeOnce,
+      handleDetectColorAndLight,
+      handleEmergencySOS,
       handlePreloadOfflineModels,
       handleReadOCR,
       handleSelectDialect,
       handleSelectVoice,
+      handleSmartVision,
       initiatePhoneCall,
       initiateSMS,
       initiateWhatsApp,
@@ -850,6 +1018,13 @@ export default function App() {
 
     const timer = window.setTimeout(bootVoice, 450);
 
+    // Silently pre-warm object detection model in background for instant recognition
+    const warmupTimer = window.setTimeout(() => {
+      void ensureVisionModel()
+        .then(() => setVisionCached(true))
+        .catch(() => {});
+    }, 800);
+
     const handleAnyTouchUnlock = () => {
       if (!voiceEngine.isContinuousActive() && settingsRef.current.handsFreeVoice) {
         voiceEngine.startContinuousListening({
@@ -863,6 +1038,7 @@ export default function App() {
 
     return () => {
       window.clearTimeout(timer);
+      window.clearTimeout(warmupTimer);
       window.removeEventListener('pointerdown', handleAnyTouchUnlock);
     };
   }, [settings.userName]);
@@ -946,33 +1122,35 @@ export default function App() {
   return (
     <div
       dir="rtl"
-      className="min-h-[100dvh] bg-[#F8F9FA] dark:bg-[#0F172A] text-[#111827] dark:text-[#F8FAFC] flex flex-col"
+      className="relative min-h-[100dvh] text-[#111827] dark:text-[#F8FAFC] flex flex-col"
     >
-      {/* Clean Top Navigation Header */}
-      <header className="sticky top-0 z-30 bg-white dark:bg-[#1E293B] border-b border-[#E5E7EB] dark:border-[#334155]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+      <UiverseConicPattern className="fixed inset-0 z-0 pointer-events-none" />
+
+      {/* Clean Top Navigation Header — Always Fits All Controls Including Extras & Settings */}
+      <header className="sticky top-0 z-30 shrink-0 bg-white/95 dark:bg-[#1E293B]/95 backdrop-blur-sm border-b border-[#E5E7EB] dark:border-[#334155]">
+        <div className="max-w-7xl mx-auto px-2 sm:px-5 h-13 sm:h-14 flex items-center justify-between gap-1.5 sm:gap-2">
           {/* Brand Zone */}
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {!logoError ? (
               <img
                 src="/assets/aistudio/image_d667797f_6990aff7.jpg"
                 alt="شعار وصلني"
                 referrerPolicy="no-referrer"
                 onError={() => setLogoError(true)}
-                className="w-9 h-9 rounded-xl object-cover border border-[#E5E7EB] dark:border-[#334155]"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-cover border border-[#E5E7EB] dark:border-[#334155]"
               />
             ) : (
-              <div className="w-9 h-9 rounded-xl bg-[#FF5A1F] text-white flex items-center justify-center font-extrabold">
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#FF5A1F] text-white flex items-center justify-center font-extrabold text-sm">
                 و
               </div>
             )}
-            <span className="text-lg font-extrabold text-[#111827] dark:text-[#F8FAFC] whitespace-nowrap">
+            <span className="hidden sm:inline text-base sm:text-lg font-extrabold text-[#111827] dark:text-[#F8FAFC] whitespace-nowrap">
               وصلني
             </span>
           </div>
 
           {/* Quiet Unboxed Status Text */}
-          <p className="hidden lg:block text-sm text-[#4B5563] dark:text-[#94A3B8] truncate">
+          <p className="hidden xl:block text-sm text-[#4B5563] dark:text-[#94A3B8] truncate">
             أهلاً يا <strong className="text-[#111827] dark:text-[#F8FAFC]">{settings.userName}</strong>
             {' · '}
             {activeDialectDef.label} ({activeVoicePersona.nameAr})
@@ -984,8 +1162,8 @@ export default function App() {
               : 'وضع الطيران نشط'}
           </p>
 
-          {/* Header Controls */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Header Controls (Guaranteed Visible on Portrait & Landscape) */}
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <UiverseThemeSwitch
               isLight={settings.theme === 'light'}
               onToggle={handleThemeToggle}
@@ -997,7 +1175,7 @@ export default function App() {
               onClick={() => void toggleTorch()}
               aria-pressed={isTorchOn}
               aria-label={isTorchOn ? 'إطفاء فلاش الكاميرا' : 'تشغيل فلاش الكاميرا'}
-              className={`interactive-control min-h-[40px] min-w-[40px] px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+              className={`interactive-control h-9 min-w-[36px] px-2 rounded-xl border inline-flex items-center justify-center gap-1 cursor-pointer ${
                 isTorchOn
                   ? 'bg-[#FF5A1F] border-[#FF5A1F] text-white'
                   : 'bg-[#F8F9FA] dark:bg-[#0F172A] border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] hover:bg-white dark:hover:bg-[#334155]/40'
@@ -1012,7 +1190,7 @@ export default function App() {
                   aria-hidden="true"
                 />
               )}
-              <span className="hidden sm:inline text-xs font-semibold">الكشاف</span>
+              <span className="hidden md:inline text-xs font-semibold">الكشاف</span>
             </button>
 
             <button
@@ -1024,7 +1202,7 @@ export default function App() {
                   ? 'إيقاف الاستماع الصوتي المستمر'
                   : 'تشغيل الاستماع الصوتي المستمر'
               }
-              className={`interactive-control min-h-[40px] px-3 rounded-xl border inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+              className={`interactive-control h-9 min-w-[36px] px-2 sm:px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 cursor-pointer ${
                 settings.handsFreeVoice
                   ? 'bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border-[#FF5A1F]/40 text-[#FF5A1F]'
                   : 'bg-[#F8F9FA] dark:bg-[#0F172A] border-[#E5E7EB] dark:border-[#334155] text-[#4B5563] dark:text-[#94A3B8]'
@@ -1035,7 +1213,7 @@ export default function App() {
               ) : (
                 <MicOff className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
               )}
-              <span className="text-xs font-semibold whitespace-nowrap">
+              <span className="hidden sm:inline text-xs font-semibold whitespace-nowrap">
                 {settings.handsFreeVoice ? 'صوتي شغال' : 'صوتي متوقف'}
               </span>
             </button>
@@ -1047,9 +1225,28 @@ export default function App() {
                 setIsContactsOpen(true);
               }}
               aria-label="فتح جهات الاتصال"
-              className="interactive-control min-h-[40px] min-w-[40px] rounded-xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] flex items-center justify-center hover:bg-white dark:hover:bg-[#334155]/40 cursor-pointer"
+              className="interactive-control h-9 w-9 rounded-xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] flex items-center justify-center hover:bg-white dark:hover:bg-[#334155]/40 cursor-pointer"
             >
               <Phone className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(35, settings.vibrationEnabled);
+                setActivePage((prev) => (prev === 'extras' ? 'camera' : 'extras'));
+              }}
+              aria-pressed={activePage === 'extras'}
+              aria-label={activePage === 'extras' ? 'الرجوع لصفحة الكاميرا' : 'فتح القائمة الإضافية'}
+              title="القائمة الإضافية"
+              className={`interactive-control h-9 px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                activePage === 'extras'
+                  ? 'bg-[#FF5A1F] border-[#FF5A1F] text-white'
+                  : 'bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border-[#FF5A1F]/40 text-[#FF5A1F] hover:bg-[#FF5A1F] hover:text-white'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4 shrink-0" strokeWidth={1.9} aria-hidden="true" />
+              <span className="text-xs font-extrabold whitespace-nowrap">الإضافات</span>
             </button>
 
             <button
@@ -1059,62 +1256,37 @@ export default function App() {
                 setIsSettingsOpen(true);
               }}
               aria-label="فتح الإعدادات"
-              className="interactive-control min-h-[40px] min-w-[40px] rounded-xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] flex items-center justify-center hover:bg-white dark:hover:bg-[#334155]/40 cursor-pointer"
+              title="الإعدادات"
+              className="interactive-control h-9 min-w-[36px] px-2 rounded-xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] flex items-center justify-center gap-1 hover:border-[#FF5A1F] cursor-pointer"
             >
-              <Settings className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+              <Settings className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <span className="hidden lg:inline text-xs font-semibold">الإعدادات</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Main Asymmetric Bento Workspace */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Primary Asymmetric Column (7/12): Live Camera Stage & Controls */}
-          <section
-            aria-label="منطقة الكاميرا والرؤية المباشرة"
-            className="lg:col-span-7 surface-card rounded-3xl overflow-hidden flex flex-col"
-          >
-            {/* Mode Switcher Bar with UiverseGliderTabs */}
-            <div className="p-4 sm:px-6 sm:py-4 border-b border-[#E5E7EB] dark:border-[#334155] flex flex-wrap items-center justify-between gap-3">
-              <UiverseGliderTabs
-                ariaLabel="أوضاع الكاميرا والمساعدة"
-                value={activeMode}
-                onChange={handleModeSelect}
-                options={[
-                  {
-                    id: 'live',
-                    label: 'المساعد المباشر',
-                    badge: isLiveVision ? '!' : undefined,
-                  },
-                  {id: 'ocr', label: 'اقرأ النص'},
-                  {id: 'describe', label: 'وصف سريع'},
-                ]}
-              />
-
-              <div className="text-xs font-semibold text-[#4B5563] dark:text-[#94A3B8] flex items-center gap-2">
-                {hasCloseObstacle ? (
-                  <span role="alert" className="text-[#FF5A1F] font-bold flex items-center gap-1">
-                    <AlertTriangle className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
-                    <span>عائق قريب قدامك</span>
-                  </span>
-                ) : isLiveVision ? (
-                  <span className="text-[#111827] dark:text-[#F8FAFC] font-bold flex items-center gap-1.5">
-                    <Camera className="w-4 h-4 text-[#FF5A1F]" strokeWidth={1.75} aria-hidden="true" />
-                    <span>بث مباشر شغال</span>
-                  </span>
-                ) : (
-                  <span>جاهز للتشغيل</span>
-                )}
-              </div>
-            </div>
-
-            {/* Camera Viewfinder */}
+      {/* Main Focused Workspace */}
+      <main
+        className={`relative z-10 flex-1 w-full flex flex-col min-h-0 ${
+          activePage === 'camera'
+            ? 'p-1.5 sm:p-2.5'
+            : 'max-w-4xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6'
+        }`}
+      >
+        {/* Page 1: Full-Viewport Camera & Spoken Caption Underneath */}
+        <section
+          aria-label="منطقة الكاميرا والرؤية المباشرة"
+          className={`surface-card rounded-3xl overflow-hidden flex-col flex-1 min-h-0 ${
+            activePage === 'camera' ? 'flex' : 'hidden'
+          }`}
+        >
+            {/* Full-Bleed Camera Viewfinder */}
             <div
               onClick={handleViewfinderTap}
               role="region"
               aria-label="شاشة الكاميرا. انقر مرتين للتحدث"
-              className="relative aspect-[4/3] sm:min-h-[390px] w-full bg-[#F8F9FA] dark:bg-[#0F172A] overflow-hidden cursor-pointer select-none"
+              className="relative flex-1 min-h-[240px] w-full bg-[#F8F9FA] dark:bg-[#0F172A] overflow-hidden cursor-pointer select-none"
             >
               <video
                 ref={videoRef}
@@ -1144,11 +1316,29 @@ export default function App() {
                 />
               )}
 
+              {/* Compact Floating Status Badge Inside Camera */}
+              <div className="absolute top-3 left-3 z-20 pointer-events-none">
+                {hasCloseObstacle ? (
+                  <span
+                    role="alert"
+                    className="bg-[#FF5A1F] text-white text-xs font-bold px-3 py-1.5 rounded-xl shadow-sm inline-flex items-center gap-1.5"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" strokeWidth={2} aria-hidden="true" />
+                    <span>عائق قريب قدامك</span>
+                  </span>
+                ) : isLiveVision ? (
+                  <span className="bg-white/90 dark:bg-[#1E293B]/90 backdrop-blur-xs border border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] text-xs font-bold px-3 py-1.5 rounded-xl shadow-sm inline-flex items-center gap-1.5">
+                    <Camera className="w-3.5 h-3.5 text-[#FF5A1F]" strokeWidth={2} aria-hidden="true" />
+                    <span>بث مباشر</span>
+                  </span>
+                ) : null}
+              </div>
+
               {(isLoadingModel || isReadingOCR) && isCameraActive && (
-                <div className="absolute top-3 right-3 bg-white dark:bg-[#1E293B] border border-[#E5E7EB] dark:border-[#334155] rounded-2xl px-3 py-1.5 shadow-sm inline-flex items-center gap-2 text-xs font-bold text-[#111827] dark:text-[#F8FAFC]">
-                  <div className="w-8 h-8 flex items-center justify-center overflow-hidden">
+                <div className="absolute top-3 right-3 z-20 bg-white/95 dark:bg-[#1E293B]/95 border border-[#E5E7EB] dark:border-[#334155] rounded-2xl px-3 py-1.5 shadow-sm inline-flex items-center gap-2 text-xs font-bold text-[#111827] dark:text-[#F8FAFC]">
+                  <div className="w-7 h-7 flex items-center justify-center overflow-hidden">
                     <UiverseAILoader
-                      scale={0.3}
+                      scale={0.28}
                       ariaLabel={isReadingOCR ? 'قراءة النص...' : 'تحليل المشهد...'}
                     />
                   </div>
@@ -1157,8 +1347,9 @@ export default function App() {
               )}
             </div>
 
-            {/* Spoken Status & Primary Action Dock */}
-            <div className="p-4 sm:p-6 bg-white dark:bg-[#1E293B] border-t border-[#E5E7EB] dark:border-[#334155] space-y-4">
+            {/* Spoken Text & Compact Single-Row Action Bar Underneath Camera */}
+            <div className="shrink-0 px-3 sm:px-5 py-2.5 sm:py-3 bg-white dark:bg-[#1E293B] border-t border-[#E5E7EB] dark:border-[#334155] space-y-2.5">
+              {/* Spoken Caption Text Appearing Directly Under Camera */}
               <div
                 onClick={() => {
                   triggerHaptic(35, settings.vibrationEnabled);
@@ -1173,12 +1364,12 @@ export default function App() {
                   }
                 }}
                 aria-label="إعادة سماع الرسالة الحالية"
-                className="rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] px-4 py-3 flex items-center justify-between gap-3 cursor-pointer hover:border-[#D1D5DB] dark:hover:border-[#475569]"
+                className="rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer hover:border-[#D1D5DB] dark:hover:border-[#475569]"
               >
                 <p
                   role="status"
                   aria-live="polite"
-                  className="text-sm sm:text-base font-semibold text-[#111827] dark:text-[#F8FAFC] leading-relaxed"
+                  className="text-sm sm:text-base font-bold text-[#111827] dark:text-[#F8FAFC] leading-snug"
                 >
                   {captionText}
                 </p>
@@ -1189,339 +1380,514 @@ export default function App() {
                 />
               </div>
 
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                <button
-                  type="button"
-                  onClick={handlePrimaryAction}
-                  className={`interactive-control flex-1 min-h-[54px] px-6 rounded-2xl font-bold text-base inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap ${
-                    isLiveVision && activeMode === 'live'
-                      ? 'bg-[#111827] dark:bg-[#334155] text-white hover:bg-[#1E293B]'
-                      : 'bg-[#FF5A1F] text-white hover:bg-[#E04810]'
-                  }`}
-                >
-                  {activeMode === 'ocr' ? (
-                    <FileText className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
-                  ) : (
-                    <Camera className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
-                  )}
-                  <span>{primaryActionLabel}</span>
-                </button>
+              {/* Compact Bottom Controls Row */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <UiverseGliderTabs
+                  ariaLabel="أوضاع الكاميرا والمساعدة"
+                  value={activeMode}
+                  onChange={handleModeSelect}
+                  options={[
+                    {
+                      id: 'live',
+                      label: 'مباشر',
+                      badge: isLiveVision ? '!' : undefined,
+                    },
+                    {id: 'ocr', label: 'اقرأ النص'},
+                    {id: 'describe', label: 'وصف'},
+                  ]}
+                />
 
-                <button
-                  type="button"
-                  onClick={handleVoiceAssistantOnce}
-                  aria-pressed={isListeningMic}
-                  className={`interactive-control min-h-[54px] px-5 rounded-2xl border font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap ${
-                    isListeningMic
-                      ? 'bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border-[#FF5A1F] text-[#FF5A1F]'
-                      : 'bg-[#F8F9FA] dark:bg-[#0F172A] border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] hover:bg-white dark:hover:bg-[#334155]/40'
-                  }`}
-                >
-                  <Mic className="w-4 h-4 text-[#FF5A1F]" strokeWidth={1.75} aria-hidden="true" />
-                  <span>{isListeningMic ? 'سامعك دلوقتي...' : 'اتكلم دلوقتي'}</span>
-                </button>
+                <div className="flex items-center gap-2 flex-1 sm:flex-initial justify-end">
+                  <button
+                    type="button"
+                    onClick={handlePrimaryAction}
+                    className={`interactive-control flex-1 sm:flex-initial min-h-[42px] px-4 rounded-xl font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                      isLiveVision && activeMode === 'live'
+                        ? 'bg-[#111827] dark:bg-[#334155] text-white hover:bg-[#1E293B]'
+                        : 'bg-[#FF5A1F] text-white hover:bg-[#E04810]'
+                    }`}
+                  >
+                    {activeMode === 'ocr' ? (
+                      <FileText className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                    ) : (
+                      <Camera className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                    )}
+                    <span>{primaryActionLabel}</span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => stopAllActivity(true)}
-                  aria-label="إيقاف فوري لجميع الأصوات والكاميرا"
-                  className="interactive-control min-h-[54px] px-4 rounded-2xl bg-white dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] font-bold text-sm inline-flex items-center justify-center gap-1.5 hover:border-[#FF5A1F] hover:text-[#FF5A1F] cursor-pointer whitespace-nowrap"
-                >
-                  <OctagonX className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
-                  <span>إيقاف</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleVoiceAssistantOnce}
+                    aria-pressed={isListeningMic}
+                    aria-label={isListeningMic ? 'سامعك دلوقتي' : 'اتكلم دلوقتي'}
+                    className={`interactive-control min-h-[42px] min-w-[42px] px-3 rounded-xl border font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                      isListeningMic
+                        ? 'bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border-[#FF5A1F] text-[#FF5A1F]'
+                        : 'bg-[#F8F9FA] dark:bg-[#0F172A] border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC]'
+                    }`}
+                  >
+                    <Mic className="w-4 h-4 text-[#FF5A1F]" strokeWidth={1.75} aria-hidden="true" />
+                    <span className="hidden sm:inline">
+                      {isListeningMic ? 'سامعك...' : 'اتكلم'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => stopAllActivity(true)}
+                    aria-label="إيقاف فوري لجميع الأصوات والكاميرا"
+                    className="interactive-control min-h-[42px] min-w-[42px] px-3 rounded-xl bg-white dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] font-bold text-xs inline-flex items-center justify-center gap-1 hover:border-[#FF5A1F] hover:text-[#FF5A1F] cursor-pointer whitespace-nowrap"
+                  >
+                    <OctagonX className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                    <span className="hidden sm:inline">إيقاف</span>
+                  </button>
+                </div>
               </div>
             </div>
           </section>
 
-          {/* Secondary Asymmetric Bento Column (5/12) */}
-          <div className="lg:col-span-5 space-y-6">
-            {/* Bento Card 1: Voice & Dialect Selection Right On The Page */}
-            <section className="surface-card rounded-3xl p-5 sm:p-6 space-y-4">
-              <div className="flex items-center justify-between gap-3">
-                <h2 className="text-lg font-extrabold text-[#111827] dark:text-[#F8FAFC] flex items-center gap-2">
-                  <AudioLines className="w-4 h-4 text-[#FF5A1F]" strokeWidth={1.75} aria-hidden="true" />
-                  <span>الصوت واللهجة</span>
-                </h2>
-                <span className="text-xs font-bold text-[#FF5A1F]">
-                  {activeDialectDef.label} · {activeVoicePersona.nameAr}
-                </span>
-              </div>
+        {/* Page 2: Separate Dedicated Page for Extra Menu Above Settings */}
+        {activePage === 'extras' && (
+          <div className="space-y-5">
+            <div className="flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(30, settings.vibrationEnabled);
+                  setActivePage('camera');
+                }}
+                className="interactive-control min-h-[42px] px-4 rounded-xl bg-white dark:bg-[#1E293B] border border-[#E5E7EB] dark:border-[#334155] text-sm font-bold text-[#111827] dark:text-[#F8FAFC] inline-flex items-center gap-2 hover:border-[#FF5A1F] cursor-pointer"
+              >
+                <ArrowRight className="w-4 h-4 text-[#FF5A1F]" strokeWidth={2} aria-hidden="true" />
+                <span>الرجوع للكاميرا</span>
+              </button>
 
-              <div className="space-y-2">
-                <p className="text-xs font-bold text-[#4B5563] dark:text-[#94A3B8] flex items-center gap-1.5">
-                  <Globe className="w-3.5 h-3.5 text-[#FF5A1F]" strokeWidth={1.75} aria-hidden="true" />
-                  <span>اختار اللهجة (أو قول: خليه خليجي / شامي / مصري):</span>
-                </p>
-                <div className="grid grid-cols-5 gap-1.5">
-                  {ARABIC_DIALECTS.map((d) => {
-                    const active = settings.dialect === d.id;
+              <span className="text-xs font-bold text-[#4B5563] dark:text-[#94A3B8]">
+                القائمة الإضافية
+              </span>
+            </div>
+
+            {/* Unified Extra Tools Hub (Directly Above Settings) */}
+            <section
+              aria-label="الأدوات الإضافية"
+              className="surface-card rounded-3xl overflow-hidden"
+            >
+              <div className="p-5 sm:p-6 space-y-4">
+                {/* Hub Header with Uiverse Conic Pattern Accent */}
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="relative w-10 h-10 rounded-2xl overflow-hidden shrink-0 flex items-center justify-center border border-[#FF5A1F]/25">
+                      <UiverseConicPattern className="absolute inset-0" />
+                      <SlidersHorizontal
+                        className="w-4 h-4 text-white relative z-10"
+                        strokeWidth={2}
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div>
+                      <h2 className="text-base font-extrabold text-[#111827] dark:text-[#F8FAFC]">
+                        أدوات إضافية
+                      </h2>
+                      <p className="text-xs text-[#4B5563] dark:text-[#94A3B8]">
+                        الصوت واللهجة، الاختصارات، الأرقام، ووضع بدون نت
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Clean 4-Tab Switcher Inside Extra Hub */}
+                <div
+                  role="tablist"
+                  aria-label="أقسام الأدوات الإضافية"
+                  className="grid grid-cols-4 gap-1.5 p-1 rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155]"
+                >
+                  {[
+                    {id: 'voice' as const, label: 'الصوت'},
+                    {id: 'shortcuts' as const, label: 'الأوامر'},
+                    {id: 'contacts' as const, label: 'الأرقام'},
+                    {id: 'offline' as const, label: 'بدون نت'},
+                  ].map((tab) => {
+                    const selected = activeExtraTab === tab.id;
                     return (
                       <button
-                        key={d.id}
+                        key={tab.id}
                         type="button"
-                        onClick={() => handleSelectDialect(d.id)}
-                        aria-pressed={active}
-                        className={`interactive-control min-h-[38px] px-1.5 rounded-xl border text-xs font-bold cursor-pointer ${
-                          active
-                            ? 'bg-[#FF5A1F] border-[#FF5A1F] text-white'
-                            : 'bg-[#F8F9FA] dark:bg-[#0F172A] border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC]'
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => {
+                          triggerHaptic(25, settings.vibrationEnabled);
+                          setActiveExtraTab(tab.id);
+                        }}
+                        className={`interactive-control min-h-[38px] px-2 rounded-xl text-xs font-extrabold cursor-pointer transition-colors ${
+                          selected
+                            ? 'bg-white dark:bg-[#1E293B] text-[#FF5A1F] shadow-sm border border-[#E5E7EB] dark:border-[#334155]'
+                            : 'text-[#4B5563] dark:text-[#94A3B8] hover:text-[#111827] dark:hover:text-[#F8FAFC]'
                         }`}
                       >
-                        {d.label}
+                        {tab.label}
                       </button>
                     );
                   })}
                 </div>
-              </div>
 
-              <div className="space-y-2">
-                <p className="text-xs font-bold text-[#4B5563] dark:text-[#94A3B8]">
-                  اختار الصوت الواقعي (أو قول: غير الصوت لكريم):
-                </p>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {VOICE_PERSONAS.map((v) => {
-                    const active = settings.voiceName === v.id;
-                    return (
-                      <button
-                        key={v.id}
-                        type="button"
-                        onClick={() => handleSelectVoice(v.id)}
-                        aria-pressed={active}
-                        className={`interactive-control min-h-[44px] px-3 py-1.5 rounded-xl border text-right flex items-center justify-between gap-1.5 cursor-pointer ${
-                          active
-                            ? 'bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border-[#FF5A1F] text-[#FF5A1F]'
-                            : 'bg-[#F8F9FA] dark:bg-[#0F172A] border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC]'
-                        }`}
-                      >
-                        <span className="text-xs font-extrabold">{v.nameAr}</span>
-                        <Volume2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </section>
+                {/* Tab 1: Realistic Fish Audio Voices & Arabic Dialects */}
+                {activeExtraTab === 'voice' && (
+                  <div className="space-y-4 pt-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#4B5563] dark:text-[#94A3B8] flex items-center gap-1.5">
+                        <AudioLines
+                          className="w-3.5 h-3.5 text-[#FF5A1F]"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                        <span>أصوات طبيعية ولهجات حقيقية</span>
+                      </span>
+                      <span className="text-xs font-bold text-[#FF5A1F]">
+                        {activeDialectDef.label} · {activeVoicePersona.nameAr}
+                      </span>
+                    </div>
 
-            {/* Bento Card 2: Voice Control & Direct Shortcuts */}
-            <section className="surface-card rounded-3xl p-5 sm:p-6 space-y-4">
-              <div className="flex items-center justify-between gap-3">
-                <h2 className="text-lg font-extrabold text-[#111827] dark:text-[#F8FAFC]">
-                  الأوامر الصوتية السريعة
-                </h2>
-                <span className="text-xs font-bold text-[#FF5A1F]">
-                  {isListeningMic
-                    ? 'الميكروفون بيسمع'
-                    : settings.handsFreeVoice
-                      ? 'استماع تلقائي'
-                      : 'يدوي'}
-                </span>
-              </div>
-
-              <p className="text-sm text-[#4B5563] dark:text-[#94A3B8] leading-relaxed">
-                وصلني شغال بصوتك من غير ما تدوس على حاجة، وتقدر تنفذ أي حاجة من هنا كمان:
-              </p>
-
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => void handleDescribeOnce()}
-                  className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-right hover:bg-white dark:hover:bg-[#334155]/40 hover:border-[#FF5A1F]/40 cursor-pointer flex items-center gap-2.5"
-                >
-                  <Eye className="w-4 h-4 text-[#FF5A1F] shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                  <span className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC]">
-                    إيه اللي قدامي
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void handleReadOCR()}
-                  className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-right hover:bg-white dark:hover:bg-[#334155]/40 hover:border-[#FF5A1F]/40 cursor-pointer flex items-center gap-2.5"
-                >
-                  <FileText
-                    className="w-4 h-4 text-[#111827] dark:text-[#F8FAFC] shrink-0"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC]">اقرأ الكلام</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void toggleTorch()}
-                  className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-right hover:bg-white dark:hover:bg-[#334155]/40 hover:border-[#FF5A1F]/40 cursor-pointer flex items-center gap-2.5"
-                >
-                  <Zap
-                    className="w-4 h-4 text-[#111827] dark:text-[#F8FAFC] shrink-0"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC]">
-                    {isTorchOn ? 'اطفي الكشاف' : 'شغّل الكشاف'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setIsContactsOpen(true)}
-                  className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-right hover:bg-white dark:hover:bg-[#334155]/40 hover:border-[#FF5A1F]/40 cursor-pointer flex items-center gap-2.5"
-                >
-                  <Phone
-                    className="w-4 h-4 text-[#111827] dark:text-[#F8FAFC] shrink-0"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC]">
-                    اتصل بحد قريب
-                  </span>
-                </button>
-              </div>
-            </section>
-
-            {/* Bento Card 3: Trusted Contacts */}
-            <section className="surface-card rounded-3xl p-5 sm:p-6 space-y-4">
-              <div className="flex items-center justify-between gap-3">
-                <h2 className="text-lg font-extrabold text-[#111827] dark:text-[#F8FAFC]">
-                  جهات الاتصال السريعة
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setIsContactsOpen(true)}
-                  className="interactive-control text-sm font-bold text-[#FF5A1F] hover:text-[#E04810] inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
-                  <span>إدارة الأرقام</span>
-                </button>
-              </div>
-
-              {settings.contacts.length === 0 ? (
-                <div className="rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] p-4 space-y-3">
-                  <p className="text-sm text-[#4B5563] dark:text-[#94A3B8] leading-relaxed">
-                    لسه محفظتش أرقام. قول:{' '}
-                    <strong className="text-[#111827] dark:text-[#F8FAFC]">
-                      «احفظ رقم أمي والرقم»
-                    </strong>
-                    ، أو ضيفهم هنا للاتصال السريع.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setIsContactsOpen(true)}
-                    className="interactive-control min-h-[42px] px-4 rounded-xl bg-white dark:bg-[#1E293B] border border-[#E5E7EB] dark:border-[#334155] text-sm font-bold text-[#111827] dark:text-[#F8FAFC] hover:border-[#FF5A1F] cursor-pointer"
-                  >
-                    ضيف أول رقم
-                  </button>
-                </div>
-              ) : (
-                <div className="divide-y divide-[#E5E7EB] dark:divide-[#334155]">
-                  {settings.contacts.slice(0, 3).map((contact) => (
-                    <div
-                      key={contact.id}
-                      className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC] truncate">
-                          {contact.name}
-                        </p>
-                        <p
-                          className="text-xs text-[#4B5563] dark:text-[#94A3B8] tabular-nums"
-                          dir="ltr"
-                        >
-                          {contact.phone}
-                        </p>
+                    <div className="space-y-2">
+                      <p className="text-xs font-bold text-[#4B5563] dark:text-[#94A3B8] flex items-center gap-1.5">
+                        <Globe className="w-3.5 h-3.5 text-[#FF5A1F]" strokeWidth={1.75} aria-hidden="true" />
+                        <span>اختار اللهجة (أو قول: خليه خليجي / شامي / مصري):</span>
+                      </p>
+                      <div className="grid grid-cols-5 gap-1.5">
+                        {ARABIC_DIALECTS.map((d) => {
+                          const active = settings.dialect === d.id;
+                          return (
+                            <button
+                              key={d.id}
+                              type="button"
+                              onClick={() => handleSelectDialect(d.id)}
+                              aria-pressed={active}
+                              className={`interactive-control min-h-[38px] px-1.5 rounded-xl border text-xs font-bold cursor-pointer ${
+                                active
+                                  ? 'bg-[#FF5A1F] border-[#FF5A1F] text-white'
+                                  : 'bg-[#F8F9FA] dark:bg-[#0F172A] border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC]'
+                              }`}
+                            >
+                              {d.label}
+                            </button>
+                          );
+                        })}
                       </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <p className="text-xs font-bold text-[#4B5563] dark:text-[#94A3B8]">
+                        اختار الصوت الواقعي (أو قول: غير الصوت لكريم):
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {VOICE_PERSONAS.map((v) => {
+                          const active = settings.voiceName === v.id;
+                          return (
+                            <button
+                              key={v.id}
+                              type="button"
+                              onClick={() => handleSelectVoice(v.id)}
+                              aria-pressed={active}
+                              className={`interactive-control min-h-[44px] px-3 py-1.5 rounded-xl border text-right flex items-center justify-between gap-1.5 cursor-pointer ${
+                                active
+                                  ? 'bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border-[#FF5A1F] text-[#FF5A1F]'
+                                  : 'bg-[#F8F9FA] dark:bg-[#0F172A] border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC]'
+                              }`}
+                            >
+                              <span className="text-xs font-extrabold">{v.nameAr}</span>
+                              <Volume2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Tab 2: Quick Voice Command Shortcuts */}
+                {activeExtraTab === 'shortcuts' && (
+                  <div className="space-y-3 pt-1">
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-xs text-[#4B5563] dark:text-[#94A3B8]">
+                        وصلني شغال بصوتك من غير ما تدوس على حاجة، وتقدر تنفذ سريع من هنا:
+                      </p>
+                      <span className="text-xs font-bold text-[#FF5A1F] shrink-0">
+                        {isListeningMic
+                          ? 'بيسمع'
+                          : settings.handsFreeVoice
+                            ? 'تلقائي'
+                            : 'يدوي'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
                       <button
                         type="button"
-                        onClick={() => initiatePhoneCall(contact.name, contact.phone)}
-                        aria-label={`اتصال بـ ${contact.name}`}
-                        className="interactive-control min-h-[40px] px-3.5 rounded-xl bg-[#FF5A1F] text-white font-bold text-xs inline-flex items-center gap-1.5 hover:bg-[#E04810] cursor-pointer shrink-0"
+                        onClick={() => void handleDescribeOnce()}
+                        className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-right hover:bg-white dark:hover:bg-[#334155]/40 hover:border-[#FF5A1F]/40 cursor-pointer flex items-center gap-2.5"
                       >
-                        <Phone className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-                        <span>اتصل دلوقتي</span>
+                        <Eye className="w-4 h-4 text-[#FF5A1F] shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                        <span className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC]">
+                          إيه اللي قدامي
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleReadOCR()}
+                        className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-right hover:bg-white dark:hover:bg-[#334155]/40 hover:border-[#FF5A1F]/40 cursor-pointer flex items-center gap-2.5"
+                      >
+                        <FileText
+                          className="w-4 h-4 text-[#111827] dark:text-[#F8FAFC] shrink-0"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                        <span className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC]">
+                          اقرأ الكلام
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void toggleTorch()}
+                        className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-right hover:bg-white dark:hover:bg-[#334155]/40 hover:border-[#FF5A1F]/40 cursor-pointer flex items-center gap-2.5"
+                      >
+                        <Zap
+                          className="w-4 h-4 text-[#111827] dark:text-[#F8FAFC] shrink-0"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                        <span className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC]">
+                          {isTorchOn ? 'اطفي الكشاف' : 'شغّل الكشاف'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setIsContactsOpen(true)}
+                        className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-right hover:bg-white dark:hover:bg-[#334155]/40 hover:border-[#FF5A1F]/40 cursor-pointer flex items-center gap-2.5"
+                      >
+                        <Phone
+                          className="w-4 h-4 text-[#111827] dark:text-[#F8FAFC] shrink-0"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                        <span className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC]">
+                          اتصل بحد قريب
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleSmartVision('money')}
+                        className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-right hover:bg-white dark:hover:bg-[#334155]/40 hover:border-[#FF5A1F]/40 cursor-pointer flex items-center gap-2.5"
+                      >
+                        <Banknote className="w-4 h-4 text-[#FF5A1F] shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                        <span className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC]">
+                          تعرّف على الفلوس
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleSmartVision('medicine')}
+                        className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-right hover:bg-white dark:hover:bg-[#334155]/40 hover:border-[#FF5A1F]/40 cursor-pointer flex items-center gap-2.5"
+                      >
+                        <Pill className="w-4 h-4 text-[#111827] dark:text-[#F8FAFC] shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                        <span className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC]">
+                          اقرأ الدواء والصلاحية
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleDetectColorAndLight()}
+                        className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-right hover:bg-white dark:hover:bg-[#334155]/40 hover:border-[#FF5A1F]/40 cursor-pointer flex items-center gap-2.5"
+                      >
+                        <Palette className="w-4 h-4 text-[#111827] dark:text-[#F8FAFC] shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                        <span className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC]">
+                          اللون والإضاءة
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleEmergencySOS()}
+                        className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border border-[#FF5A1F]/40 text-right hover:bg-[#FF5A1F] hover:text-white cursor-pointer flex items-center gap-2.5 group"
+                      >
+                        <Siren className="w-4 h-4 text-[#FF5A1F] group-hover:text-white shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                        <span className="text-sm font-bold text-[#FF5A1F] group-hover:text-white">
+                          طوارئ وإرسال الموقع
+                        </span>
                       </button>
                     </div>
-                  ))}
-                </div>
-              )}
+                  </div>
+                )}
+
+                {/* Tab 3: Trusted Contacts */}
+                {activeExtraTab === 'contacts' && (
+                  <div className="space-y-3 pt-1">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-xs font-bold text-[#4B5563] dark:text-[#94A3B8]">
+                        جهات الاتصال السريعة
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsContactsOpen(true)}
+                        className="interactive-control text-xs font-bold text-[#FF5A1F] hover:text-[#E04810] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                        <span>إدارة الأرقام</span>
+                      </button>
+                    </div>
+
+                    {settings.contacts.length === 0 ? (
+                      <div className="rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] p-4 space-y-3">
+                        <p className="text-sm text-[#4B5563] dark:text-[#94A3B8] leading-relaxed">
+                          لسه محفظتش أرقام. قول:{' '}
+                          <strong className="text-[#111827] dark:text-[#F8FAFC]">
+                            «احفظ رقم أمي والرقم»
+                          </strong>
+                          ، أو ضيفهم هنا للاتصال السريع.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setIsContactsOpen(true)}
+                          className="interactive-control min-h-[42px] px-4 rounded-xl bg-white dark:bg-[#1E293B] border border-[#E5E7EB] dark:border-[#334155] text-sm font-bold text-[#111827] dark:text-[#F8FAFC] hover:border-[#FF5A1F] cursor-pointer"
+                        >
+                          ضيف أول رقم
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-[#E5E7EB] dark:divide-[#334155]">
+                        {settings.contacts.slice(0, 3).map((contact) => (
+                          <div
+                            key={contact.id}
+                            className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC] truncate">
+                                {contact.name}
+                              </p>
+                              <p
+                                className="text-xs text-[#4B5563] dark:text-[#94A3B8] tabular-nums"
+                                dir="ltr"
+                              >
+                                {contact.phone}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => initiatePhoneCall(contact.name, contact.phone)}
+                              aria-label={`اتصال بـ ${contact.name}`}
+                              className="interactive-control min-h-[40px] px-3.5 rounded-xl bg-[#FF5A1F] text-white font-bold text-xs inline-flex items-center gap-1.5 hover:bg-[#E04810] cursor-pointer shrink-0"
+                            >
+                              <Phone className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                              <span>اتصل دلوقتي</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Tab 4: Offline Readiness & Safety Notice */}
+                {activeExtraTab === 'offline' && (
+                  <div className="space-y-4 pt-1">
+                    <div className="space-y-1.5">
+                      <p className="text-xs font-bold text-[#111827] dark:text-[#F8FAFC] flex items-center gap-2">
+                        <HardDriveDownload
+                          className="w-4 h-4 text-[#FF5A1F]"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                        <span>حالة التشغيل بدون إنترنت</span>
+                      </p>
+                      <p className="text-xs text-[#4B5563] dark:text-[#94A3B8]">
+                        نموذج الرؤية:{' '}
+                        <strong
+                          className={
+                            visionCached ? 'text-[#111827] dark:text-[#F8FAFC]' : 'text-[#FF5A1F]'
+                          }
+                        >
+                          {visionCached ? 'جاهز' : 'بيتحمّل عند البدء'}
+                        </strong>
+                        {' · '}
+                        قارئ الكلام:{' '}
+                        <strong
+                          className={
+                            ocrCached ? 'text-[#111827] dark:text-[#F8FAFC]' : 'text-[#FF5A1F]'
+                          }
+                        >
+                          {ocrCached ? 'جاهز' : 'بيتحمّل عند القراءة'}
+                        </strong>
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled={isCachingModels}
+                        onClick={() => void handlePreloadOfflineModels()}
+                        className="interactive-control min-h-[44px] px-4 rounded-xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-xs font-bold text-[#111827] dark:text-[#F8FAFC] hover:bg-white dark:hover:bg-[#334155]/40 disabled:opacity-60 cursor-pointer"
+                      >
+                        {isCachingModels ? 'جاري تجهيز النماذج...' : 'جهّز للشغل بدون نت'}
+                      </button>
+                      <PWAInstallButton vibrationEnabled={settings.vibrationEnabled} />
+                    </div>
+
+                    <div className="pt-3 border-t border-[#E5E7EB] dark:border-[#334155] flex items-start gap-2 text-xs text-[#4B5563] dark:text-[#94A3B8]">
+                      <ShieldAlert
+                        className="w-4 h-4 text-[#FF5A1F] shrink-0 mt-0.5"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                      <p className="leading-relaxed">
+                        وصلني أداة مساعدة ذكية ومبيغنيش عن العصا البيضاء أو كلب الإرشاد.
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
             </section>
 
-            {/* Bento Card 4: Interactive Radial Menu */}
-            <section className="surface-card rounded-3xl p-5 sm:p-6 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <h2 className="text-base font-extrabold text-[#111827] dark:text-[#F8FAFC]">
-                  القائمة الدائرية التفاعلية
-                </h2>
-                <span className="text-xs font-semibold text-[#4B5563] dark:text-[#94A3B8]">
-                  اضغط على المركز للفتح
-                </span>
-              </div>
-              <div className="rounded-2xl bg-[#F8F9FA] dark:bg-white/95 border border-[#E5E7EB] dark:border-[#334155] p-2">
-                <UiverseRadialMenu
-                  onSelectItem={(tooltip) => {
-                    triggerHaptic(35, settings.vibrationEnabled);
-                    const msg = `تم اختيار ${tooltip}.`;
-                    setCaptionText(msg);
-                    voiceEngine.speak(msg, {rate: settings.speechRate});
-                  }}
-                />
-              </div>
-            </section>
-
-            {/* Bento Card 5: Offline Readiness & Safety Notice */}
-            <section className="surface-card rounded-3xl p-5 sm:p-6 space-y-4">
-              <div className="space-y-1.5">
-                <h2 className="text-base font-extrabold text-[#111827] dark:text-[#F8FAFC] flex items-center gap-2">
-                  <HardDriveDownload
-                    className="w-4 h-4 text-[#111827] dark:text-[#F8FAFC]"
+            {/* Dedicated Settings Card (Placed Directly Below Extra Tools) */}
+            <section
+              aria-label="الإعدادات"
+              className="surface-card rounded-3xl p-5 sm:p-6 flex items-center justify-between gap-4"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] flex items-center justify-center shrink-0">
+                  <Settings
+                    className="w-5 h-5 text-[#111827] dark:text-[#F8FAFC]"
                     strokeWidth={1.75}
                     aria-hidden="true"
                   />
-                  <span>الشغل بدون إنترنت</span>
-                </h2>
-                <p className="text-xs text-[#4B5563] dark:text-[#94A3B8]">
-                  نموذج الرؤية:{' '}
-                  <strong
-                    className={
-                      visionCached ? 'text-[#111827] dark:text-[#F8FAFC]' : 'text-[#FF5A1F]'
-                    }
-                  >
-                    {visionCached ? 'جاهز' : 'بيتحمّل عند البدء'}
-                  </strong>
-                  {' · '}
-                  قارئ الكلام:{' '}
-                  <strong
-                    className={ocrCached ? 'text-[#111827] dark:text-[#F8FAFC]' : 'text-[#FF5A1F]'}
-                  >
-                    {ocrCached ? 'جاهز' : 'بيتحمّل عند القراءة'}
-                  </strong>
-                </p>
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base font-extrabold text-[#111827] dark:text-[#F8FAFC]">
+                    الإعدادات
+                  </h2>
+                  <p className="text-xs text-[#4B5563] dark:text-[#94A3B8] truncate">
+                    الاسم، سرعة الصوت، الفلاش التلقائي، الاهتزاز
+                  </p>
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  disabled={isCachingModels}
-                  onClick={() => void handlePreloadOfflineModels()}
-                  className="interactive-control min-h-[44px] px-4 rounded-xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-xs font-bold text-[#111827] dark:text-[#F8FAFC] hover:bg-white dark:hover:bg-[#334155]/40 disabled:opacity-60 cursor-pointer"
-                >
-                  {isCachingModels ? 'جاري تجهيز النماذج...' : 'جهّز للشغل بدون نت'}
-                </button>
-                <PWAInstallButton vibrationEnabled={settings.vibrationEnabled} />
-              </div>
-
-              <div className="pt-3 border-t border-[#E5E7EB] dark:border-[#334155] flex items-start gap-2 text-xs text-[#4B5563] dark:text-[#94A3B8]">
-                <ShieldAlert
-                  className="w-4 h-4 text-[#FF5A1F] shrink-0 mt-0.5"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                <p className="leading-relaxed">
-                  وصلني أداة مساعدة ذكية ومبيغنيش عن العصا البيضاء أو كلب الإرشاد.
-                </p>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(35, settings.vibrationEnabled);
+                  setIsSettingsOpen(true);
+                }}
+                className="interactive-control min-h-[42px] px-4 rounded-xl bg-[#FF5A1F] text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#E04810] cursor-pointer shrink-0"
+              >
+                <span>فتح الإعدادات</span>
+                <ChevronLeft className="w-4 h-4" strokeWidth={2} aria-hidden="true" />
+              </button>
             </section>
           </div>
-        </div>
+        )}
       </main>
 
       <ContactsModal

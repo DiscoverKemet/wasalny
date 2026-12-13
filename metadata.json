@@ -1,6 +1,6 @@
 {
   "name": "وصلني - Waslni",
   "description": "مساعد بصري ذكي يعمل بدون إنترنت باللغة العربية للمكفوفين وضعاف البصر.",
-  "requestFramePermissions": ["camera", "microphone"],
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
