@@ -1,0 +1,54 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --waslni-bg: #0B132B;
+    --waslni-surface: #1C2541;
+    --waslni-surface-hover: #243054;
+    --waslni-primary: #3A86FF;
+    --waslni-amber: #FFD166;
+    --waslni-border: rgba(255, 255, 255, 0.08);
+  }
+
+  html {
+    font-family: 'Tajawal', 'Cairo', system-ui, -apple-system, sans-serif;
+    background-color: var(--waslni-bg);
+    color: #ffffff;
+    font-size: 18px;
+    line-height: 1.6;
+  }
+
+  h1, h2, h3, h4, button {
+    font-family: 'Cairo', 'Tajawal', system-ui, -apple-system, sans-serif;
+  }
+
+  *:focus-visible {
+    outline: 3px solid #FFD166;
+    outline-offset: 3px;
+  }
+}
+
+@keyframes gentle-breathe {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.7;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+.animate-breathe {
+  animation: gentle-breathe 2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-breathe {
+    animation: none;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}
