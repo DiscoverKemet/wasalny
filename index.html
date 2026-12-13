@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ar" dir="rtl" class="dark">
+<html lang="ar" dir="rtl">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -7,29 +7,71 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; worker-src 'self' blob: https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' blob: data: https://storage.googleapis.com https://tfhub.dev https://www.kaggle.com https://cdn.jsdelivr.net https://tessdata.projectnaptha.com https://unpkg.com https://fonts.googleapis.com https://fonts.gstatic.com; object-src 'none'; base-uri 'self';"
     />
-    <title>وصلني - Waslni</title>
-    <meta name="description" content="مساعد بصري ذكي يعمل بدون إنترنت باللغة العربية للمكفوفين وضعاف البصر." />
-    <meta property="og:title" content="وصلني - Waslni" />
-    <meta property="og:description" content="مساعد بصري ذكي يعمل بدون إنترنت باللغة العربية للمكفوفين وضعاف البصر." />
+    <title>وصلني - Wasalny | المساعد البصري والصوتي</title>
+    <meta name="description" content="مساعد بصري وصوتي عربي يعمل دون اتصال بالإنترنت لوصف المكان وقراءة النصوص والاتصال السريع." />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+    <meta property="og:title" content="وصلني - Wasalny" />
+    <meta property="og:site_name" content="وصلني - Wasalny" />
+    <meta property="og:description" content="مساعد بصري وصوتي عربي يعمل دون اتصال بالإنترنت لوصف المكان وقراءة النصوص والاتصال السريع." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#0B132B" />
+    <meta name="twitter:title" content="وصلني - Wasalny" />
+    <meta name="twitter:description" content="مساعد بصري وصوتي عربي يعمل دون اتصال بالإنترنت لوصف المكان وقراءة النصوص والاتصال السريع." />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "وصلني - Wasalny",
+        "alternateName": "Wasalny",
+        "inLanguage": "ar",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "All",
+        "isAccessibleForFree": true,
+        "description": "مساعد بصري وصوتي عربي يعمل دون اتصال بالإنترنت لوصف المكان وقراءة النصوص والاتصال السريع.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
+    <meta name="theme-color" content="#FFFFFF" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="وصلني" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/jpeg" href="/assets/aistudio/image_d667797f_6990aff7.jpg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Tajawal:wght@400;500;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Cairo:wght@600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
   </head>
-  <body class="bg-[#0B132B] text-white antialiased selection:bg-[#3A86FF] selection:text-white">
-    <div id="root"></div>
+  <body class="bg-[#F8F9FA] dark:bg-[#0F172A] text-[#111827] dark:text-[#F8FAFC] antialiased selection:bg-[#FF5A1F] selection:text-white">
+    <div id="root">
+      <div
+        dir="rtl"
+        style="min-height:100dvh;background:#F8F9FA;display:flex;flex-direction:column;"
+        aria-label="جاري تحميل تطبيق وصلني"
+      >
+        <div style="height:68px;background:#FFFFFF;border-bottom:1px solid #E5E7EB;padding:0 24px;display:flex;align-items:center;justify-content:space-between;">
+          <div style="display:flex;align-items:center;gap:12px;">
+            <div style="width:38px;height:38px;border-radius:10px;background:#F3F4F6;border:1px solid #E5E7EB;"></div>
+            <div style="width:72px;height:18px;border-radius:6px;background:#E5E7EB;"></div>
+          </div>
+          <div style="display:flex;gap:10px;">
+            <div style="width:40px;height:40px;border-radius:10px;background:#F3F4F6;"></div>
+            <div style="width:40px;height:40px;border-radius:10px;background:#F3F4F6;"></div>
+          </div>
+        </div>
+        <div style="max-width:1152px;width:100%;margin:24px auto;padding:0 20px;box-sizing:border-box;display:grid;grid-template-columns:1fr;gap:20px;">
+          <div style="height:420px;background:#FFFFFF;border:1px solid #E5E7EB;border-radius:20px;"></div>
+          <div style="height:180px;background:#FFFFFF;border:1px solid #E5E7EB;border-radius:20px;"></div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

@@ -1,3 +1,10 @@
+import {
+  ARABIC_DIALECTS,
+  getDialectDefinition,
+  VOICE_PERSONAS,
+  type ArabicDialect,
+  type VoicePersonaId,
+} from './dialect-voices';
 import {normalizeArabicForMatch, sanitizePhone, sanitizeText} from './storage';
 
 export type VoiceCommandType =
@@ -8,11 +15,18 @@ export type VoiceCommandType =
   | 'call_contact'
   | 'sms_contact'
   | 'whatsapp_contact'
+  | 'save_contact'
+  | 'change_name'
+  | 'change_dialect'
+  | 'change_voice'
   | 'torch_on'
   | 'torch_off'
   | 'speed_up'
   | 'speed_down'
   | 'open_contacts'
+  | 'open_settings'
+  | 'close_modal'
+  | 'preload_offline'
   | 'help'
   | 'unknown';
 
@@ -20,7 +34,15 @@ export interface ParsedVoiceCommand {
   type: VoiceCommandType;
   targetQuery?: string;
   phoneNumber?: string;
+  dialect?: ArabicDialect;
+  voiceName?: VoicePersonaId;
   rawTranscript: string;
+}
+
+export interface OnboardingVoiceIntent {
+  dialect?: ArabicDialect;
+  voiceName?: VoicePersonaId;
+  userName?: string;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -70,6 +92,58 @@ function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null {
   return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }
 
+function convertSpokenArabicNumberWords(text: string): string {
+  const wordToDigit: Record<string, string> = {
+    صفر: '0',
+    زيرو: '0',
+    واحد: '1',
+    اتنين: '2',
+    اثنين: '2',
+    تلاته: '3',
+    ثلاثه: '3',
+    اربعه: '4',
+    خمسه: '5',
+    سته: '6',
+    سبعه: '7',
+    تمانيه: '8',
+    ثمانيه: '8',
+    تسعه: '9',
+  };
+  let out = text;
+  for (const [word, digit] of Object.entries(wordToDigit)) {
+    out = out.replace(new RegExp(`\\b${word}\\b`, 'g'), digit);
+  }
+  return out;
+}
+
+function base64ToBlobUrl(base64: string, mimeType: string): string {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], {type: mimeType});
+  return URL.createObjectURL(blob);
+}
+
+function detectDialectMention(norm: string): ArabicDialect | undefined {
+  for (const d of ARABIC_DIALECTS) {
+    if (d.aliases.some((alias) => norm.includes(alias))) {
+      return d.id;
+    }
+  }
+  return undefined;
+}
+
+function detectVoiceMention(norm: string): VoicePersonaId | undefined {
+  for (const v of VOICE_PERSONAS) {
+    if (v.aliases.some((alias) => norm.includes(alias))) {
+      return v.id;
+    }
+  }
+  return undefined;
+}
+
 class VoiceEngine {
   private activeRecognition: SpeechRecognitionInstance | null = null;
   private cachedArabicVoice: SpeechSynthesisVoice | null = null;
@@ -82,6 +156,19 @@ class VoiceEngine {
   } | null = null;
   private restartTimer: number | null = null;
 
+  private activeDialect: ArabicDialect = 'eg';
+  private activeVoiceName: VoicePersonaId = 'Kore';
+  private activeAudio: HTMLAudioElement | null = null;
+  private activeAbortController: AbortController | null = null;
+  private speechToken = 0;
+  private audioCache = new Map<string, string>();
+
+  public setVoiceConfig(dialect: ArabicDialect, voiceName: VoicePersonaId): void {
+    this.activeDialect = dialect;
+    this.activeVoiceName = voiceName;
+    this.cachedArabicVoice = null;
+  }
+
   public isSpeechSynthesisSupported(): boolean {
     return typeof window !== 'undefined' && 'speechSynthesis' in window;
   }
@@ -90,12 +177,70 @@ class VoiceEngine {
     return getSpeechRecognitionCtor() !== null;
   }
 
+  public isContinuousActive(): boolean {
+    return (
+      this.continuousWanted &&
+      Boolean(this.activeRecognition || this.isSpeakingFlag || this.restartTimer !== null)
+    );
+  }
+
+  public extractOnboardingIntent(rawTranscript: string): OnboardingVoiceIntent {
+    const clean = sanitizeText(rawTranscript, 120);
+    const norm = normalizeArabicForMatch(clean);
+    if (!norm) return {};
+
+    const dialect = detectDialectMention(norm);
+    const voiceName = detectVoiceMention(norm);
+
+    let stripped = norm;
+    const fillerWords = [
+      'انا',
+      'اسمي',
+      'اللهجه',
+      'لهجه',
+      'لهجتي',
+      'اتكلم',
+      'خليه',
+      'خليها',
+      'اختار',
+      'عايز',
+      'ابغى',
+      'بدي',
+      'بغيت',
+      'الصوت',
+      'صوت',
+      'بصوت',
+      'و',
+    ];
+    for (const d of ARABIC_DIALECTS) {
+      for (const alias of d.aliases) {
+        stripped = stripped.replace(new RegExp(`\\b${alias}\\b`, 'g'), ' ');
+      }
+    }
+    for (const v of VOICE_PERSONAS) {
+      for (const alias of v.aliases) {
+        stripped = stripped.replace(new RegExp(`\\b${alias}\\b`, 'g'), ' ');
+      }
+    }
+    for (const w of fillerWords) {
+      stripped = stripped.replace(new RegExp(`\\b${w}\\b`, 'g'), ' ');
+    }
+    stripped = sanitizeText(stripped, 30);
+
+    return {
+      dialect,
+      voiceName,
+      userName: stripped.length >= 2 ? stripped : undefined,
+    };
+  }
+
   private resolveArabicVoice(): SpeechSynthesisVoice | null {
     if (!this.isSpeechSynthesisSupported()) return null;
     const voices = window.speechSynthesis.getVoices();
     if (!voices.length) return this.cachedArabicVoice;
 
-    const preferredLangs = ['ar-EG', 'ar-SA', 'ar-AE', 'ar-JO', 'ar'];
+    const dialectDef = getDialectDefinition(this.activeDialect);
+    const preferredLangs = [dialectDef.recognitionLang, 'ar-EG', 'ar-SA', 'ar-AE', 'ar-JO', 'ar'];
     for (const lang of preferredLangs) {
       const match = voices.find((v) => v.lang.toLowerCase().startsWith(lang.toLowerCase()));
       if (match) {
@@ -112,22 +257,115 @@ class VoiceEngine {
     return null;
   }
 
+  private speakWithBrowserFallback(
+    text: string,
+    rate: number,
+    token: number,
+    finish: () => void,
+  ): void {
+    if (token !== this.speechToken || !this.isSpeechSynthesisSupported()) {
+      finish();
+      return;
+    }
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    const voice = this.resolveArabicVoice();
+    const dialectDef = getDialectDefinition(this.activeDialect);
+
+    if (voice) {
+      utterance.voice = voice;
+      utterance.lang = voice.lang;
+    } else {
+      utterance.lang = dialectDef.recognitionLang;
+    }
+    utterance.rate = Math.min(1.5, Math.max(0.7, rate));
+    utterance.pitch = 1.0;
+    utterance.volume = 1.0;
+
+    utterance.onend = finish;
+    utterance.onerror = finish;
+
+    window.speechSynthesis.speak(utterance);
+
+    window.setTimeout(() => {
+      if (token === this.speechToken && !window.speechSynthesis.speaking) {
+        finish();
+      }
+    }, 9000);
+  }
+
+  private async fetchNeuralTtsBlobUrl(
+    text: string,
+    dialect: ArabicDialect,
+    voiceName: VoicePersonaId,
+    signal: AbortSignal,
+  ): Promise<string | null> {
+    const cacheKey = `${dialect}:${voiceName}:${text}`;
+    const cached = this.audioCache.get(cacheKey);
+    if (cached) return cached;
+
+    const timeoutId = window.setTimeout(() => {
+      this.activeAbortController?.abort();
+    }, 5500);
+
+    try {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({text, dialect, voiceName}),
+        signal,
+      });
+
+      if (!res.ok) return null;
+      const data = (await res.json()) as {audioBase64?: string; mimeType?: string};
+      if (!data.audioBase64) return null;
+
+      const url = base64ToBlobUrl(data.audioBase64, data.mimeType ?? 'audio/wav');
+      if (this.audioCache.size > 40) {
+        const oldestKey = this.audioCache.keys().next().value;
+        if (oldestKey) {
+          const oldUrl = this.audioCache.get(oldestKey);
+          if (oldUrl) URL.revokeObjectURL(oldUrl);
+          this.audioCache.delete(oldestKey);
+        }
+      }
+      this.audioCache.set(cacheKey, url);
+      return url;
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  }
+
   public speak(
     rawText: string,
-    options: {rate?: number; interrupt?: boolean; onEnd?: () => void} = {},
+    options: {
+      rate?: number;
+      interrupt?: boolean;
+      dialect?: ArabicDialect;
+      voiceName?: VoicePersonaId;
+      onEnd?: () => void;
+    } = {},
   ): void {
     const text = sanitizeText(rawText, 600);
-    if (!text || !this.isSpeechSynthesisSupported()) {
+    if (!text) {
       options.onEnd?.();
       return;
     }
 
-    const {rate = 1.0, interrupt = true, onEnd} = options;
+    const {
+      rate = 1.0,
+      interrupt = true,
+      dialect = this.activeDialect,
+      voiceName = this.activeVoiceName,
+      onEnd,
+    } = options;
+
     if (interrupt) {
-      window.speechSynthesis.cancel();
+      this.stopSpeaking();
     }
 
-    // Pause continuous recognition briefly while speaking so mic doesn't capture own voice
     if (this.continuousWanted && this.activeRecognition) {
       try {
         this.activeRecognition.abort();
@@ -138,36 +376,72 @@ class VoiceEngine {
       this.continuousCallbacks?.onListeningChange(false);
     }
 
-    const utterance = new SpeechSynthesisUtterance(text);
-    const voice = this.resolveArabicVoice();
-    if (voice) {
-      utterance.voice = voice;
-      utterance.lang = voice.lang;
-    } else {
-      utterance.lang = 'ar-EG';
-    }
-    utterance.rate = Math.min(1.5, Math.max(0.7, rate));
-    utterance.pitch = 1.0;
-    utterance.volume = 1.0;
-
+    const token = ++this.speechToken;
     this.isSpeakingFlag = true;
+    let finished = false;
 
     const finish = () => {
-      this.isSpeakingFlag = false;
+      if (finished) return;
+      finished = true;
+      if (token === this.speechToken) {
+        this.isSpeakingFlag = false;
+        this.activeAudio = null;
+      }
       onEnd?.();
-      if (this.continuousWanted) {
-        this.scheduleContinuousRestart(350);
+      if (this.continuousWanted && token === this.speechToken) {
+        this.scheduleContinuousRestart(320);
       }
     };
 
-    utterance.onend = finish;
-    utterance.onerror = finish;
+    const isOnline = typeof navigator === 'undefined' ? false : navigator.onLine;
+    if (!isOnline) {
+      this.speakWithBrowserFallback(text, rate, token, finish);
+      return;
+    }
 
-    window.speechSynthesis.speak(utterance);
+    const controller = new AbortController();
+    this.activeAbortController = controller;
+
+    void this.fetchNeuralTtsBlobUrl(text, dialect, voiceName, controller.signal).then((blobUrl) => {
+      if (token !== this.speechToken || finished) return;
+      if (!blobUrl) {
+        this.speakWithBrowserFallback(text, rate, token, finish);
+        return;
+      }
+
+      try {
+        const audio = new Audio(blobUrl);
+        audio.playbackRate = Math.min(1.4, Math.max(0.75, rate));
+        this.activeAudio = audio;
+        audio.onended = finish;
+        audio.onerror = () => {
+          this.speakWithBrowserFallback(text, rate, token, finish);
+        };
+        void audio.play().catch(() => {
+          this.speakWithBrowserFallback(text, rate, token, finish);
+        });
+      } catch {
+        this.speakWithBrowserFallback(text, rate, token, finish);
+      }
+    });
   }
 
   public stopSpeaking(): void {
+    this.speechToken += 1;
     this.isSpeakingFlag = false;
+    if (this.activeAbortController) {
+      this.activeAbortController.abort();
+      this.activeAbortController = null;
+    }
+    if (this.activeAudio) {
+      try {
+        this.activeAudio.pause();
+        this.activeAudio.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      this.activeAudio = null;
+    }
     if (this.isSpeechSynthesisSupported()) {
       window.speechSynthesis.cancel();
     }
@@ -212,10 +486,66 @@ class VoiceEngine {
       return {type: 'stop', rawTranscript: clean};
     }
 
-    // 2. Flashlight / Torch
+    // 2. Close modal / back
+    if (['رجوع', 'ارجع', 'اقفل القائمه', 'اغلق', 'اقفل الاعدادات'].some((k) => norm.includes(k))) {
+      return {type: 'close_modal', rawTranscript: clean};
+    }
+
+    // 3. Switch Dialect by voice ("خليه مصري", "غير اللهجه خليجي", "اتكلم شامي")
+    if (
+      norm.includes('لهجه') ||
+      norm.includes('اتكلم') ||
+      norm.includes('احكي') ||
+      norm.includes('خليه') ||
+      norm.includes('حول')
+    ) {
+      const dialect = detectDialectMention(norm);
+      if (dialect) {
+        return {type: 'change_dialect', dialect, rawTranscript: clean};
+      }
+    }
+
+    // 4. Switch Realistic Voice Persona ("غير الصوت لكريم", "صوت نور", "خلي الصوت عمر")
+    if (norm.includes('صوت') || norm.includes('المتحدث')) {
+      const voiceName = detectVoiceMention(norm);
+      if (voiceName) {
+        return {type: 'change_voice', voiceName, rawTranscript: clean};
+      }
+    }
+
+    // 5. Save Contact by voice ("احفظ رقم امي 010...", "سجل رقم احمد 012...")
+    const savePrefixes = ['احفظ رقم', 'سجل رقم', 'اضف رقم', 'اضيف رقم', 'حفظ رقم'];
+    for (const prefix of savePrefixes) {
+      const idx = norm.indexOf(prefix);
+      if (idx !== -1) {
+        const rest = convertSpokenArabicNumberWords(norm.slice(idx + prefix.length).trim());
+        const digits = sanitizePhone(rest);
+        const namePart = sanitizeText(rest.replace(/[\d+٠-٩]/g, ' '), 30);
+        return {
+          type: 'save_contact',
+          targetQuery: namePart,
+          phoneNumber: digits.length >= 3 ? digits : undefined,
+          rawTranscript: clean,
+        };
+      }
+    }
+
+    // 6. Change User Name by voice ("غير اسمي الى ...", "اسمي الجديد ...")
+    const namePrefixes = ['غير اسمي الي', 'غير اسمي ل', 'اسمي الجديد', 'سميني'];
+    for (const prefix of namePrefixes) {
+      const idx = norm.indexOf(prefix);
+      if (idx !== -1) {
+        const newName = sanitizeText(norm.slice(idx + prefix.length).trim(), 30);
+        if (newName) {
+          return {type: 'change_name', targetQuery: newName, rawTranscript: clean};
+        }
+      }
+    }
+
+    // 7. Flashlight / Torch
     if (
       (norm.includes('كشاف') || norm.includes('فلاش') || norm.includes('اضاءه') || norm.includes('نور')) &&
-      (norm.includes('اطفي') || norm.includes('اقفل') || norm.includes('اوقف'))
+      (norm.includes('اطفي') || norm.includes('اقفل') || norm.includes('اوقف') || norm.includes('طفي'))
     ) {
       return {type: 'torch_off', rawTranscript: clean};
     }
@@ -229,12 +559,12 @@ class VoiceEngine {
       return {type: 'torch_on', rawTranscript: clean};
     }
 
-    // 3. Phone Call ("اتصل بـ ...", "كلم ...", "رن على ...")
-    const callPrefixes = ['اتصل ب', 'اتصل على', 'اتصل ', 'كلم ', 'رن على', 'اتصال ب', 'call '];
+    // 8. Phone Call ("اتصل بـ ...", "كلم ...", "رن على ...")
+    const callPrefixes = ['اتصل ب', 'اتصل على', 'اتصل ', 'كلم ', 'رن علي', 'عيط ل', 'اتصال ب', 'call '];
     for (const prefix of callPrefixes) {
       const idx = norm.indexOf(prefix);
       if (idx !== -1) {
-        const rest = norm.slice(idx + prefix.length).trim();
+        const rest = convertSpokenArabicNumberWords(norm.slice(idx + prefix.length).trim());
         const digits = sanitizePhone(rest);
         return {
           type: 'call_contact',
@@ -245,7 +575,7 @@ class VoiceEngine {
       }
     }
 
-    // 4. WhatsApp ("واتساب لـ ...")
+    // 9. WhatsApp ("واتساب لـ ...")
     const waPrefixes = ['واتساب ل', 'واتس ل', 'افتح واتساب', 'ابعت واتساب'];
     for (const prefix of waPrefixes) {
       const idx = norm.indexOf(prefix);
@@ -255,7 +585,7 @@ class VoiceEngine {
       }
     }
 
-    // 5. SMS ("ابعت رسالة لـ ...")
+    // 10. SMS ("ابعت رسالة لـ ...")
     const smsPrefixes = ['ابعت رساله ل', 'رساله ل', 'ابعث رساله ل'];
     for (const prefix of smsPrefixes) {
       const idx = norm.indexOf(prefix);
@@ -265,12 +595,18 @@ class VoiceEngine {
       }
     }
 
-    // 6. Open Contacts
+    // 11. Open Contacts / Settings / Preload Offline
     if (norm.includes('جهات الاتصال') || norm.includes('الارقام') || norm.includes('مكالمات')) {
       return {type: 'open_contacts', rawTranscript: clean};
     }
+    if (norm.includes('الاعدادات') || norm.includes('اعدادات')) {
+      return {type: 'open_settings', rawTranscript: clean};
+    }
+    if (norm.includes('جهز وضع الطيران') || norm.includes('حمل النماذج') || norm.includes('بدون نت')) {
+      return {type: 'preload_offline', rawTranscript: clean};
+    }
 
-    // 7. Read OCR Text
+    // 12. Read OCR Text
     if (
       ['اقرا', 'قراءه', 'النص', 'مكتوب', 'ورقه', 'لافته', 'كتاب', 'يافطه', 'read'].some((k) =>
         norm.includes(k),
@@ -279,7 +615,7 @@ class VoiceEngine {
       return {type: 'read_ocr', rawTranscript: clean};
     }
 
-    // 8. Start Live Vision
+    // 13. Start Live Vision
     if (
       ['ابدا', 'شغل المساعد', 'مباشر', 'افتح الكاميرا', 'شغل الكاميرا', 'استمر'].some((k) =>
         norm.includes(k),
@@ -288,7 +624,7 @@ class VoiceEngine {
       return {type: 'start_live', rawTranscript: clean};
     }
 
-    // 9. Describe what's ahead
+    // 14. Describe what's ahead
     if (
       [
         'قدامي',
@@ -297,6 +633,9 @@ class VoiceEngine {
         'اوصف',
         'المكان',
         'ايه',
+        'وش',
+        'شو',
+        'شنو',
         'ماذا',
         'شوف',
         'حولي',
@@ -307,7 +646,7 @@ class VoiceEngine {
       return {type: 'describe', rawTranscript: clean};
     }
 
-    // 10. Speech Rate Control
+    // 15. Speech Rate Control
     if (norm.includes('سرع') || norm.includes('اسرع')) {
       return {type: 'speed_up', rawTranscript: clean};
     }
@@ -315,7 +654,7 @@ class VoiceEngine {
       return {type: 'speed_down', rawTranscript: clean};
     }
 
-    // 11. Help
+    // 16. Help
     if (norm.includes('مساعده') || norm.includes('الاوامر') || norm.includes('بتعمل ايه')) {
       return {type: 'help', rawTranscript: clean};
     }
@@ -330,7 +669,7 @@ class VoiceEngine {
   }): void {
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
-      callbacks.onError('التعرف الصوتي غير مدعوم في هذا المتصفح، يمكنك استخدام الأزرار الكبيرة مباشرة.');
+      callbacks.onError('التعرف الصوتي مش مدعوم في المتصفح ده.');
       callbacks.onEnd?.();
       return;
     }
@@ -340,7 +679,7 @@ class VoiceEngine {
     this.stopSpeaking();
 
     const recognition = new Ctor();
-    recognition.lang = 'ar-EG';
+    recognition.lang = getDialectDefinition(this.activeDialect).recognitionLang;
     recognition.interimResults = false;
     recognition.continuous = false;
     recognition.maxAlternatives = 2;
@@ -353,11 +692,11 @@ class VoiceEngine {
 
     recognition.onerror = (event) => {
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-        callbacks.onError('يرجى السماح بالوصول إلى الميكروفون لاستخدام الأوامر الصوتية.');
+        callbacks.onError('ياريت تسمح بصلاحية الميكروفون للأوامر الصوتية.');
       } else if (event.error === 'no-speech') {
-        callbacks.onError('لم أسمع صوتاً، اضغط وتحدث بوضوح.');
+        callbacks.onError('مسمعتش صوت، اتكلم بوضوح دلوقتي.');
       } else if (event.error !== 'aborted') {
-        callbacks.onError('تعذر سماع الأمر الصوتي، حاول مرة أخرى.');
+        callbacks.onError('معرفتش أسمع الأمر الصوتي، جرب تاني.');
       }
     };
 
@@ -366,7 +705,7 @@ class VoiceEngine {
       callbacks.onEnd?.();
       if (wasContinuous && this.continuousCallbacks) {
         this.continuousWanted = true;
-        this.scheduleContinuousRestart(600);
+        this.scheduleContinuousRestart(500);
       }
     };
 
@@ -375,7 +714,7 @@ class VoiceEngine {
       recognition.start();
     } catch {
       this.activeRecognition = null;
-      callbacks.onError('تعذر تشغيل الميكروفون الآن.');
+      callbacks.onError('معرفتش أشغّل الميكروفون دلوقتي.');
       callbacks.onEnd?.();
     }
   }
@@ -387,7 +726,7 @@ class VoiceEngine {
   }): boolean {
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
-      callbacks.onError('الاستماع المستمر غير مدعوم في هذا المتصفح.');
+      callbacks.onError('الاستماع المستمر مش مدعوم في المتصفح ده.');
       return false;
     }
 
@@ -415,7 +754,7 @@ class VoiceEngine {
     if (!Ctor || !this.continuousCallbacks) return;
 
     const recognition = new Ctor();
-    recognition.lang = 'ar-EG';
+    recognition.lang = getDialectDefinition(this.activeDialect).recognitionLang;
     recognition.interimResults = false;
     recognition.continuous = false;
     recognition.maxAlternatives = 1;
@@ -432,7 +771,7 @@ class VoiceEngine {
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
         this.continuousWanted = false;
         this.continuousCallbacks?.onListeningChange(false);
-        this.continuousCallbacks?.onError('يرجى السماح بصلاحية الميكروفون للأوامر الصوتية.');
+        this.continuousCallbacks?.onError('ياريت تسمح بصلاحية الميكروفون، وبعدين المس الشاشة في أي مكان.');
       }
     };
 
@@ -440,7 +779,7 @@ class VoiceEngine {
       this.activeRecognition = null;
       this.continuousCallbacks?.onListeningChange(false);
       if (this.continuousWanted && !this.isSpeakingFlag) {
-        this.scheduleContinuousRestart(300);
+        this.scheduleContinuousRestart(280);
       }
     };
 

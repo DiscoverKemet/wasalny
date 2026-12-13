@@ -1,3 +1,10 @@
+import {
+  ARABIC_DIALECTS,
+  VOICE_PERSONAS,
+  type ArabicDialect,
+  type VoicePersonaId,
+} from './dialect-voices';
+
 export interface TrustedContact {
   id: string;
   name: string;
@@ -12,10 +19,16 @@ export interface UserSettings {
   handsFreeVoice: boolean;
   autoTorch: boolean;
   hasHeardSafetyNotice: boolean;
+  theme: 'light' | 'dark';
+  dialect: ArabicDialect;
+  voiceName: VoicePersonaId;
   contacts: TrustedContact[];
 }
 
 const STORAGE_KEY = 'waslni_user_settings_v2';
+
+const VALID_DIALECTS = new Set<string>(ARABIC_DIALECTS.map((d) => d.id));
+const VALID_VOICES = new Set<string>(VOICE_PERSONAS.map((v) => v.id));
 
 const DEFAULT_SETTINGS: UserSettings = {
   userName: '',
@@ -25,6 +38,9 @@ const DEFAULT_SETTINGS: UserSettings = {
   handsFreeVoice: true,
   autoTorch: true,
   hasHeardSafetyNotice: false,
+  theme: 'light',
+  dialect: 'eg',
+  voiceName: 'Kore',
   contacts: [],
 };
 
@@ -88,7 +104,7 @@ export function findMatchingContact(
 
   // Common Egyptian/Arabic family aliases
   const aliasGroups: string[][] = [
-    ['امي', 'ماما', 'الوالده', 'مम्ي'],
+    ['امي', 'ماما', 'الوالده', 'مامتي'],
     ['ابي', 'بابا', 'الوالد'],
     ['اخي', 'اخويا'],
     ['اختي'],
@@ -126,6 +142,16 @@ export function loadSettings(): UserSettings {
         ? parsed.announceIntervalMs
         : 4500;
 
+    const dialect: ArabicDialect =
+      typeof parsed.dialect === 'string' && VALID_DIALECTS.has(parsed.dialect)
+        ? (parsed.dialect as ArabicDialect)
+        : 'eg';
+
+    const voiceName: VoicePersonaId =
+      typeof parsed.voiceName === 'string' && VALID_VOICES.has(parsed.voiceName)
+        ? (parsed.voiceName as VoicePersonaId)
+        : 'Kore';
+
     const contacts: TrustedContact[] = Array.isArray(parsed.contacts)
       ? parsed.contacts
           .filter((c) => c && typeof c.name === 'string' && typeof c.phone === 'string')
@@ -147,6 +173,9 @@ export function loadSettings(): UserSettings {
         typeof parsed.handsFreeVoice === 'boolean' ? parsed.handsFreeVoice : true,
       autoTorch: typeof parsed.autoTorch === 'boolean' ? parsed.autoTorch : true,
       hasHeardSafetyNotice: Boolean(parsed.hasHeardSafetyNotice),
+      theme: parsed.theme === 'dark' ? 'dark' : 'light',
+      dialect,
+      voiceName,
       contacts,
     };
   } catch {
@@ -155,6 +184,11 @@ export function loadSettings(): UserSettings {
 }
 
 export function saveSettings(settings: UserSettings): UserSettings {
+  const dialect: ArabicDialect = VALID_DIALECTS.has(settings.dialect) ? settings.dialect : 'eg';
+  const voiceName: VoicePersonaId = VALID_VOICES.has(settings.voiceName)
+    ? settings.voiceName
+    : 'Kore';
+
   const clean: UserSettings = {
     userName: sanitizeText(settings.userName, 40),
     speechRate: Math.min(1.5, Math.max(0.7, settings.speechRate)),
@@ -165,6 +199,9 @@ export function saveSettings(settings: UserSettings): UserSettings {
     handsFreeVoice: Boolean(settings.handsFreeVoice),
     autoTorch: Boolean(settings.autoTorch),
     hasHeardSafetyNotice: Boolean(settings.hasHeardSafetyNotice),
+    theme: settings.theme === 'dark' ? 'dark' : 'light',
+    dialect,
+    voiceName,
     contacts: settings.contacts
       .map((c) => ({
         id: sanitizeText(c.id, 32),

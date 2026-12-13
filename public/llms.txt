@@ -1,0 +1,10 @@
+# وصلني - Waslni
+
+> مساعد بصري وصوتي ذكي يعمل بدون إنترنت باللغة العربية للمكفوفين وضعاف البصر.
+> Offline-first Arabic voice and edge-AI visual assistant PWA for blind and visually impaired users.
+
+## Core Capabilities
+- **100% Offline-First PWA**: Caches all app assets, Arabic fonts, TensorFlow.js COCO-SSD object detection weights, and Tesseract.js Arabic/English OCR traineddata locally on the device.
+- **Zero Backend & Privacy-First**: All camera frames, speech recognition, and inference run locally inside the user's browser; no video, audio, or personal data is ever uploaded.
+- **Natural Arabic Voice Navigation**: Full Arabic RTL interface with `SpeechSynthesis` and `SpeechRecognition` commands ("إيه اللي قدامي", "اقرأ النص", "اتصل بأمي", "شغل الكشاف", "أوقف").
+- **Accessible Mobile Camera UI**: Fullscreen viewfinder, double-tap voice trigger, haptic feedback, and emergency stop control.

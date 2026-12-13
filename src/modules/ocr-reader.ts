@@ -1,4 +1,5 @@
-import {createWorker, type Worker} from 'tesseract.js';
+import type {Worker} from 'tesseract.js';
+import {getDialectCopy, type ArabicDialect} from './dialect-voices';
 import {sanitizeText} from './storage';
 
 let ocrWorker: Worker | null = null;
@@ -7,7 +8,8 @@ let workerInitPromise: Promise<Worker> | null = null;
 export async function ensureOCRWorker(): Promise<Worker> {
   if (ocrWorker) return ocrWorker;
   if (!workerInitPromise) {
-    workerInitPromise = createWorker('ara+eng')
+    workerInitPromise = import('tesseract.js')
+      .then(({createWorker}) => createWorker('ara+eng'))
       .then((worker) => {
         ocrWorker = worker;
         return worker;
@@ -54,11 +56,16 @@ export interface OCRResult {
   hasText: boolean;
 }
 
-export async function readTextFromVideo(videoElement: HTMLVideoElement): Promise<OCRResult> {
+export async function readTextFromVideo(
+  videoElement: HTMLVideoElement,
+  dialect: ArabicDialect = 'eg',
+): Promise<OCRResult> {
+  const copy = getDialectCopy(dialect);
+
   if (videoElement.readyState < 2 || videoElement.videoWidth === 0) {
     return {
       text: '',
-      spokenMessageAr: 'الكاميرا غير جاهزة بعد، حاول بعد لحظة.',
+      spokenMessageAr: copy.cameraNotReady,
       hasText: false,
     };
   }
@@ -76,14 +83,14 @@ export async function readTextFromVideo(videoElement: HTMLVideoElement): Promise
   if (!cleaned || cleaned.length < 2) {
     return {
       text: '',
-      spokenMessageAr: 'لم أتمكن من قراءة نص واضح. حاول تثبيت الكاميرا وتوجيهها نحو النص.',
+      spokenMessageAr: copy.ocrNoText,
       hasText: false,
     };
   }
 
   return {
     text: cleaned,
-    spokenMessageAr: `النص المكتوب هو: ${cleaned}`,
+    spokenMessageAr: `${copy.ocrResultPrefix} ${cleaned}`,
     hasText: true,
   };
 }

@@ -1,5 +1,6 @@
 import React, {useState} from 'react';
-import {Phone, MessageSquare, MessageCircle, Plus, Trash2, Users, X, UserPlus} from 'lucide-react';
+import {MessageCircle, MessageSquare, Phone, Plus, Trash2, UserPlus, Users, X} from 'lucide-react';
+import {getDialectCopy, type ArabicDialect} from '../modules/dialect-voices';
 import {
   sanitizePhone,
   sanitizeText,
@@ -7,10 +8,12 @@ import {
   type TrustedContact,
 } from '../modules/storage';
 import {voiceEngine} from '../modules/voice-engine';
+import {UiverseAnimatedInput} from './uiverse/UiverseAnimatedInput';
 
 interface ContactsModalProps {
   isOpen: boolean;
   contacts: TrustedContact[];
+  dialect: ArabicDialect;
   speechRate: number;
   vibrationEnabled: boolean;
   onClose: () => void;
@@ -28,6 +31,7 @@ interface NativeContactResult {
 export const ContactsModal: React.FC<ContactsModalProps> = ({
   isOpen,
   contacts,
+  dialect,
   speechRate,
   vibrationEnabled,
   onClose,
@@ -42,6 +46,8 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
 
   if (!isOpen) return null;
 
+  const copy = getDialectCopy(dialect);
+
   const supportsContactPicker =
     typeof navigator !== 'undefined' &&
     'contacts' in navigator &&
@@ -54,7 +60,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
 
     if (!cleanName || cleanPhone.length < 3) {
       triggerHaptic([40, 40], vibrationEnabled);
-      const errMsg = 'يرجى إدخال اسم واضح ورقم هاتف صحيح.';
+      const errMsg = 'اكتب اسم واضح ورقم تليفون صح.';
       setFeedback(errMsg);
       voiceEngine.speak(errMsg, {rate: speechRate});
       return;
@@ -71,7 +77,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
     setName('');
     setPhone('');
     triggerHaptic(50, vibrationEnabled);
-    const okMsg = `تم حفظ ${cleanName}. يمكنك الآن قول: اتصل بـ ${cleanName}.`;
+    const okMsg = copy.contactSaved(cleanName);
     setFeedback(okMsg);
     voiceEngine.speak(okMsg, {rate: speechRate});
   };
@@ -113,7 +119,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
         voiceEngine.speak(msg, {rate: speechRate});
       }
     } catch {
-      const msg = 'تعذر استيراد جهات الاتصال من الهاتف، يمكنك إضافتها يدوياً أدناه.';
+      const msg = 'معرفتش أستورد الأرقام من الموبايل، تقدر تضيفهم هنا.';
       setFeedback(msg);
       voiceEngine.speak(msg, {rate: speechRate});
     }
@@ -122,7 +128,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
   const handleDelete = (id: string, contactName: string) => {
     triggerHaptic(40, vibrationEnabled);
     onSaveContacts(contacts.filter((c) => c.id !== id));
-    voiceEngine.speak(`تم حذف ${contactName}.`, {rate: speechRate});
+    voiceEngine.speak(`اتمسح رقم ${contactName}.`, {rate: speechRate});
   };
 
   return (
@@ -131,14 +137,17 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
       aria-modal="true"
       aria-labelledby="contacts-modal-title"
       dir="rtl"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-5"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#111827]/50 dark:bg-black/70 p-0 sm:p-4"
     >
-      <div className="w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#0B132B] border border-white/15 p-6 space-y-5 shadow-2xl">
-        <div className="flex items-center justify-between gap-4 pb-3 border-b border-white/10">
-          <div className="flex items-center gap-3">
-            <Users className="w-6 h-6 text-[#3A86FF]" aria-hidden="true" />
-            <h2 id="contacts-modal-title" className="text-2xl font-extrabold text-white">
-              الاتصال الصوتي السريع
+      <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white dark:bg-[#1E293B] border border-[#E5E7EB] dark:border-[#334155] p-6 space-y-5 shadow-xl">
+        <div className="flex items-center justify-between gap-4 pb-4 border-b border-[#E5E7EB] dark:border-[#334155]">
+          <div className="flex items-center gap-2.5">
+            <Users className="w-5 h-5 text-[#FF5A1F]" strokeWidth={1.75} aria-hidden="true" />
+            <h2
+              id="contacts-modal-title"
+              className="text-xl font-extrabold text-[#111827] dark:text-[#F8FAFC]"
+            >
+              جهات الاتصال السريعة
             </h2>
           </div>
           <button
@@ -148,62 +157,58 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
               onClose();
             }}
             aria-label="إغلاق جهات الاتصال"
-            className="min-h-[48px] min-w-[48px] rounded-2xl bg-[#1C2541] border border-white/10 flex items-center justify-center text-white hover:bg-[#243054] cursor-pointer"
+            className="interactive-control min-h-[44px] min-w-[44px] rounded-xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] flex items-center justify-center text-[#111827] dark:text-[#F8FAFC] hover:bg-white dark:hover:bg-[#334155]/40 cursor-pointer"
           >
-            <X className="w-6 h-6" aria-hidden="true" />
+            <X className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
 
-        <p className="text-base text-slate-300 leading-relaxed">
-          أضف الأرقام المهمة (مثل: أمي، أبي، الطوارئ) لتتمكن من قول:{' '}
-          <strong className="text-[#FFD166]">«اتصل بأمي»</strong> أو{' '}
-          <strong className="text-[#FFD166]">«ابعت رسالة لأحمد»</strong> بالصوت مباشرة.
+        <p className="text-sm text-[#4B5563] dark:text-[#94A3B8] leading-relaxed">
+          سجّل الأرقام المهمة عشان تقدر تقول{' '}
+          <strong className="text-[#111827] dark:text-[#F8FAFC]">«اتصل بأمي»</strong> أو{' '}
+          <strong className="text-[#111827] dark:text-[#F8FAFC]">«احفظ رقم أمي 010...»</strong> بصوتك من غير لمس.
         </p>
 
         {supportsContactPicker && (
           <button
             type="button"
             onClick={() => void handleImportFromPhone()}
-            className="w-full min-h-[60px] rounded-2xl bg-[#1C2541] border border-[#3A86FF]/40 text-white font-bold text-lg flex items-center justify-center gap-2 hover:bg-[#243054] cursor-pointer"
+            className="interactive-control w-full min-h-[50px] rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] font-semibold text-sm flex items-center justify-center gap-2 hover:bg-white dark:hover:bg-[#334155]/40 cursor-pointer"
           >
-            <UserPlus className="w-5 h-5 text-[#3A86FF]" aria-hidden="true" />
-            <span>استيراد من جهات اتصال الهاتف</span>
+            <UserPlus className="w-4 h-4 text-[#FF5A1F]" strokeWidth={1.75} aria-hidden="true" />
+            <span>استيراد من دفتر التليفون</span>
           </button>
         )}
 
-        <form
-          onSubmit={handleAddContact}
-          className="rounded-3xl bg-[#1C2541] border border-white/10 p-5 space-y-4"
-        >
-          <h3 className="text-lg font-bold text-white">إضافة جهة اتصال جديدة</h3>
+        <form onSubmit={handleAddContact} className="space-y-4 pt-1">
+          <h3 className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC]">إضافة رقم جديد</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <input
-              type="text"
+            <UiverseAnimatedInput
+              label="الاسم (مثل: أمي)"
               value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="الاسم (مثل: أمي)"
-              aria-label="اسم جهة الاتصال"
+              onChange={setName}
               maxLength={40}
-              className="min-h-[56px] px-4 rounded-2xl bg-[#0B132B] border border-white/15 text-lg text-white placeholder:text-slate-400 focus:border-[#3A86FF] focus:outline-none"
+              required={false}
+              ariaLabel="اسم جهة الاتصال"
             />
-            <input
+            <UiverseAnimatedInput
               type="tel"
               inputMode="tel"
               dir="ltr"
+              label="رقم التليفون"
               value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="010xxxxxxxx"
-              aria-label="رقم الهاتف"
+              onChange={setPhone}
               maxLength={18}
-              className="min-h-[56px] px-4 rounded-2xl bg-[#0B132B] border border-white/15 text-lg text-white text-right placeholder:text-slate-400 focus:border-[#3A86FF] focus:outline-none"
+              required={false}
+              ariaLabel="رقم الهاتف"
             />
           </div>
           <button
             type="submit"
-            className="w-full min-h-[60px] rounded-2xl bg-[#3A86FF] text-white font-bold text-lg flex items-center justify-center gap-2 hover:bg-[#2F75EA] cursor-pointer"
+            className="interactive-control w-full min-h-[52px] rounded-2xl bg-[#FF5A1F] text-white font-bold text-base flex items-center justify-center gap-2 hover:bg-[#E04810] cursor-pointer"
           >
-            <Plus className="w-5 h-5" aria-hidden="true" />
-            <span>حفظ الرقم للاتصال الصوتي</span>
+            <Plus className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
+            <span>احفظ الرقم دلوقتي</span>
           </button>
         </form>
 
@@ -211,26 +216,28 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
           <p
             role="status"
             aria-live="polite"
-            className="text-base font-bold text-[#FFD166] bg-[#1C2541] rounded-2xl px-4 py-3"
+            className="text-sm font-semibold text-[#111827] dark:text-[#F8FAFC] bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border border-[#FF5A1F]/25 rounded-2xl px-4 py-3"
           >
             {feedback}
           </p>
         )}
 
-        <div className="space-y-3">
+        <div className="pt-3 border-t border-[#E5E7EB] dark:border-[#334155] divide-y divide-[#E5E7EB] dark:divide-[#334155]">
           {contacts.length === 0 ? (
-            <p className="text-center text-slate-400 py-4 text-base">
-              لا توجد أرقام محفوظة بعد. أضف أول رقم بالأعلى.
+            <p className="text-center text-[#6B7280] dark:text-[#94A3B8] py-5 text-sm">
+              مفيش أرقام محفوظة لسه. قول: احفظ رقم أمي متبوعاً بالرقم، أو ضيفه هنا.
             </p>
           ) : (
             contacts.map((contact) => (
               <div
                 key={contact.id}
-                className="rounded-2xl bg-[#1C2541] border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div>
-                  <p className="text-xl font-extrabold text-white">{contact.name}</p>
-                  <p className="text-base text-slate-300 tabular-nums" dir="ltr">
+                  <p className="text-base font-bold text-[#111827] dark:text-[#F8FAFC]">
+                    {contact.name}
+                  </p>
+                  <p className="text-sm text-[#4B5563] dark:text-[#94A3B8] tabular-nums" dir="ltr">
                     {contact.phone}
                   </p>
                 </div>
@@ -240,34 +247,34 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
                     type="button"
                     onClick={() => onTriggerCall(contact)}
                     aria-label={`اتصال بـ ${contact.name}`}
-                    className="min-h-[52px] px-4 rounded-2xl bg-emerald-600 text-white font-bold text-base inline-flex items-center gap-1.5 hover:bg-emerald-500 cursor-pointer"
+                    className="interactive-control min-h-[44px] px-4 rounded-xl bg-[#FF5A1F] text-white font-bold text-sm inline-flex items-center gap-1.5 hover:bg-[#E04810] cursor-pointer"
                   >
-                    <Phone className="w-5 h-5" aria-hidden="true" />
-                    <span>اتصال</span>
+                    <Phone className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                    <span>اتصل دلوقتي</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => onTriggerSMS(contact)}
                     aria-label={`رسالة نصية إلى ${contact.name}`}
-                    className="min-h-[52px] min-w-[52px] rounded-2xl bg-[#0B132B] border border-white/15 text-white flex items-center justify-center hover:bg-white/10 cursor-pointer"
+                    className="interactive-control min-h-[44px] min-w-[44px] rounded-xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] flex items-center justify-center hover:bg-white dark:hover:bg-[#334155]/40 cursor-pointer"
                   >
-                    <MessageSquare className="w-5 h-5 text-[#3A86FF]" aria-hidden="true" />
+                    <MessageSquare className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     onClick={() => onTriggerWhatsApp(contact)}
                     aria-label={`واتساب إلى ${contact.name}`}
-                    className="min-h-[52px] min-w-[52px] rounded-2xl bg-[#0B132B] border border-white/15 text-white flex items-center justify-center hover:bg-white/10 cursor-pointer"
+                    className="interactive-control min-h-[44px] min-w-[44px] rounded-xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] flex items-center justify-center hover:bg-white dark:hover:bg-[#334155]/40 cursor-pointer"
                   >
-                    <MessageCircle className="w-5 h-5 text-emerald-400" aria-hidden="true" />
+                    <MessageCircle className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     onClick={() => handleDelete(contact.id, contact.name)}
                     aria-label={`حذف ${contact.name}`}
-                    className="min-h-[52px] min-w-[52px] rounded-2xl bg-[#0B132B] border border-white/10 text-slate-300 flex items-center justify-center hover:text-red-400 cursor-pointer"
+                    className="interactive-control min-h-[44px] min-w-[44px] rounded-xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-[#6B7280] dark:text-[#94A3B8] flex items-center justify-center hover:text-red-600 cursor-pointer"
                   >
-                    <Trash2 className="w-5 h-5" aria-hidden="true" />
+                    <Trash2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
                   </button>
                 </div>
               </div>

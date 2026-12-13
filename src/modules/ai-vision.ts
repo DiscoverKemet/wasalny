@@ -1,5 +1,5 @@
-import * as tf from '@tensorflow/tfjs';
-import * as cocoSsd from '@tensorflow-models/coco-ssd';
+import type * as cocoSsd from '@tensorflow-models/coco-ssd';
+import {getDialectCopy, type ArabicDialect} from './dialect-voices';
 
 export type HorizontalDirection = 'يمين' | 'يسار' | 'أمامك';
 export type ProximityLevel = 'close' | 'medium' | 'far';
@@ -113,6 +113,7 @@ let lightSampleCanvas: HTMLCanvasElement | null = null;
 
 async function initTfBackend(): Promise<void> {
   try {
+    const tf = await import('@tensorflow/tfjs');
     await tf.ready();
     if (tf.getBackend() !== 'webgl') {
       await tf.setBackend('webgl');
@@ -128,10 +129,11 @@ export async function ensureVisionModel(): Promise<cocoSsd.ObjectDetection> {
   if (!modelLoadingPromise) {
     modelLoadingPromise = initTfBackend()
       .then(async () => {
+        const coco = await import('@tensorflow-models/coco-ssd');
         try {
-          return await cocoSsd.load({base: 'mobilenet_v2'});
+          return await coco.load({base: 'mobilenet_v2'});
         } catch {
-          return await cocoSsd.load({base: 'lite_mobilenet_v2'});
+          return await coco.load({base: 'lite_mobilenet_v2'});
         }
       })
       .then((model) => {
@@ -249,16 +251,18 @@ function getProximity(
   return {proximity: 'far', areaRatio};
 }
 
-function formatDirectionPhrase(direction: HorizontalDirection): string {
-  if (direction === 'يسار') return 'على يسارك';
-  if (direction === 'يمين') return 'على يمينك';
-  return 'أمامك مباشرة';
+function formatDirectionPhrase(direction: HorizontalDirection, dialect: ArabicDialect): string {
+  const copy = getDialectCopy(dialect);
+  if (direction === 'يسار') return copy.dirLeft;
+  if (direction === 'يمين') return copy.dirRight;
+  return copy.dirAhead;
 }
 
-function formatProximityPhrase(proximity: ProximityLevel): string {
-  if (proximity === 'close') return 'قريب جداً منك';
-  if (proximity === 'medium') return 'على مسافة متوسطة';
-  return 'بعيد نسبياً';
+function formatProximityPhrase(proximity: ProximityLevel, dialect: ArabicDialect): string {
+  const copy = getDialectCopy(dialect);
+  if (proximity === 'close') return copy.proxClose;
+  if (proximity === 'medium') return copy.proxMedium;
+  return copy.proxFar;
 }
 
 export class SceneTracker {
@@ -280,7 +284,9 @@ export class SceneTracker {
     videoElement: HTMLVideoElement,
     announceIntervalMs = 4500,
     forceAnnounce = false,
+    dialect: ArabicDialect = 'eg',
   ): Promise<SceneAnalysis> {
+    const copy = getDialectCopy(dialect);
     if (videoElement.readyState < 2 || videoElement.videoWidth === 0) {
       return {
         objects: [],
@@ -338,7 +344,7 @@ export class SceneTracker {
         this.lastLowLightWarnAt = now;
         return {
           objects: [],
-          summaryAr: 'الإضاءة خافتة جداً، يمكنك قول شغل الكشاف لتحسين الرؤية.',
+          summaryAr: copy.lowLightWarning,
           hasCloseObstacle: false,
           isApproachingFast: false,
           isLowLight: true,
@@ -359,7 +365,7 @@ export class SceneTracker {
 
       return {
         objects: [],
-        summaryAr: 'المسار أمامك يبدو خالياً من العوائق الواضحة.',
+        summaryAr: copy.clearPath,
         hasCloseObstacle: false,
         isApproachingFast: false,
         isLowLight,
@@ -383,16 +389,20 @@ export class SceneTracker {
     this.prevTopArea = primary.areaRatio;
 
     const descriptions = topObjects.map(
-      (obj) => `${obj.labelAr} ${formatProximityPhrase(obj.proximity)} ${formatDirectionPhrase(obj.direction)}`,
+      (obj) =>
+        `${obj.labelAr} ${formatProximityPhrase(obj.proximity, dialect)} ${formatDirectionPhrase(obj.direction, dialect)}`,
     );
 
     let summaryAr = '';
     if (isApproachingFast) {
-      summaryAr = `احترس! ${primary.labelAr} يقترب بسرعة ${formatDirectionPhrase(primary.direction)}.`;
+      summaryAr = copy.approachingWarning(
+        primary.labelAr,
+        formatDirectionPhrase(primary.direction, dialect),
+      );
     } else if (hasCloseObstacle) {
-      summaryAr = `انتبه، ${descriptions.join('، و')}.`;
+      summaryAr = `${copy.closeObstaclePrefix} ${descriptions.join('، و')}.`;
     } else {
-      summaryAr = `أمامك ${descriptions.join('، و')}.`;
+      summaryAr = `${copy.aheadPrefix} ${descriptions.join('، و')}.`;
     }
 
     const signature = topObjects
