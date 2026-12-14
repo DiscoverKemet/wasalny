@@ -21,7 +21,9 @@ import {
   ShieldAlert,
   Siren,
   SlidersHorizontal,
+  Users,
   Volume2,
+  X,
   Zap,
   ZapOff,
 } from 'lucide-react';
@@ -48,7 +50,6 @@ import {
   getDialectCopy,
   getDialectDefinition,
   getVoicePersona,
-  VOICE_PERSONAS,
   type ArabicDialect,
   type VoicePersonaId,
 } from './modules/dialect-voices';
@@ -56,16 +57,20 @@ import {ensureOCRWorker, isOCRWorkerReady, readTextFromVideo} from './modules/oc
 import {
   analyzeColorAndLightFromVideo,
   analyzeWithServerVision,
+  captureFaceDataUrl,
   detectBarcodeFromVideo,
   getCurrentLocationUrl,
+  identifyFaceWithServer,
 } from './modules/smart-tools';
 import {
   findMatchingContact,
   loadSettings,
+  normalizeArabicForMatch,
   sanitizePhone,
   sanitizeText,
   saveSettings,
   triggerHaptic,
+  type KnownPerson,
   type TrustedContact,
   type UserSettings,
 } from './modules/storage';
@@ -102,6 +107,10 @@ export default function App() {
   const [captionText, setCaptionText] = useState<string>(
     () => getDialectCopy(loadSettings().dialect).handsFreeIdleCaption,
   );
+  const [sosAlertDispatch, setSosAlertDispatch] = useState<{
+    numbers: string[];
+    message: string;
+  } | null>(null);
 
   const isOnline = useOnlineStatus();
 
@@ -115,11 +124,14 @@ export default function App() {
   const trackerRef = useRef(new SceneTracker());
   const lastTapRef = useRef(0);
   const autoStartedRef = useRef(false);
+  const lastFaceCheckRef = useRef(0);
+  const isCheckingFaceRef = useRef(false);
+  const lastAnnouncedFaceRef = useRef<{name: string; at: number}>({name: '', at: 0});
   const commandHandlerRef = useRef<(cmd: ParsedVoiceCommand) => void>(() => {});
 
   useEffect(() => {
     settingsRef.current = settings;
-    voiceEngine.setVoiceConfig(settings.dialect, settings.voiceName);
+    voiceEngine.setVoiceConfig(settings.dialect, 'Kore', settings.sosTriggerPhrase);
   }, [settings]);
 
   useEffect(() => {
@@ -299,6 +311,40 @@ export default function App() {
           rate: settingsRef.current.speechRate,
           interrupt: analysis.hasCloseObstacle || analysis.isApproachingFast,
         });
+      }
+
+      // Throttled automatic familiar-face recognition when a person enters view
+      const hasPerson = analysis.objects.some((o) => o.labelEn === 'person');
+      const now = Date.now();
+      if (
+        hasPerson &&
+        settingsRef.current.knownPeople.length > 0 &&
+        navigator.onLine &&
+        !isCheckingFaceRef.current &&
+        now - lastFaceCheckRef.current > 8000 &&
+        videoRef.current
+      ) {
+        lastFaceCheckRef.current = now;
+        isCheckingFaceRef.current = true;
+        void identifyFaceWithServer(
+          videoRef.current,
+          settingsRef.current.knownPeople,
+          settingsRef.current.dialect,
+        )
+          .then((faceRes) => {
+            if (!isLiveRef.current || !faceRes.matchedName) return;
+            const prev = lastAnnouncedFaceRef.current;
+            const ts = Date.now();
+            if (prev.name === faceRes.matchedName && ts - prev.at < 20000) return;
+            lastAnnouncedFaceRef.current = {name: faceRes.matchedName, at: ts};
+            setCaptionText(faceRes.text);
+            triggerHaptic([45, 30, 45], settingsRef.current.vibrationEnabled);
+            voiceEngine.speak(faceRes.text, {rate: settingsRef.current.speechRate});
+          })
+          .catch(() => {})
+          .finally(() => {
+            isCheckingFaceRef.current = false;
+          });
       }
     } catch {
       // Resilient frame error recovery
@@ -553,15 +599,124 @@ export default function App() {
     }
   }, [ensureCameraRunning]);
 
+  const handleSaveFace = useCallback(
+    async (rawName: string) => {
+      const copy = getDialectCopy(settingsRef.current.dialect);
+      const cleanName = sanitizeText(rawName, 36);
+      if (!cleanName) return;
+
+      triggerHaptic(40, settingsRef.current.vibrationEnabled);
+      const wasActive = Boolean(streamRef.current && videoRef.current && videoRef.current.readyState >= 2);
+      const camOk = await ensureCameraRunning();
+      if (!camOk || !videoRef.current) return;
+
+      if (!wasActive) {
+        await new Promise((r) => setTimeout(r, 260));
+      }
+
+      try {
+        const photoDataUrl = captureFaceDataUrl(videoRef.current);
+        const newPerson: KnownPerson = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          name: cleanName,
+          photoDataUrl,
+          createdAt: Date.now(),
+        };
+        const normTarget = normalizeArabicForMatch(cleanName);
+        const filtered = settingsRef.current.knownPeople.filter(
+          (p) => normalizeArabicForMatch(p.name) !== normTarget,
+        );
+        const updated = saveSettings({
+          ...settingsRef.current,
+          knownPeople: [newPerson, ...filtered].slice(0, 12),
+        });
+        setSettings(updated);
+        const okMsg = copy.saveFaceSuccess(cleanName);
+        setCaptionText(okMsg);
+        triggerHaptic([50, 35, 50], updated.vibrationEnabled);
+        voiceEngine.speak(okMsg, {rate: updated.speechRate});
+      } catch {
+        setCaptionText(copy.describeError);
+        voiceEngine.speak(copy.describeError, {rate: settingsRef.current.speechRate});
+      }
+    },
+    [ensureCameraRunning],
+  );
+
+  const handleRecognizeFace = useCallback(
+    async (silentIfUnknown = false) => {
+      const copy = getDialectCopy(settingsRef.current.dialect);
+      const people = settingsRef.current.knownPeople;
+      if (people.length === 0) {
+        if (!silentIfUnknown) {
+          setCaptionText(copy.noFacesSaved);
+          voiceEngine.speak(copy.noFacesSaved, {rate: settingsRef.current.speechRate});
+        }
+        return;
+      }
+
+      if (!silentIfUnknown) {
+        triggerHaptic(45, settingsRef.current.vibrationEnabled);
+        setActivePage('camera');
+        setIsLoadingModel(true);
+        setCaptionText(copy.recognizingFace);
+        voiceEngine.speak(copy.recognizingFace, {rate: settingsRef.current.speechRate});
+      }
+
+      const wasActive = Boolean(streamRef.current && videoRef.current && videoRef.current.readyState >= 2);
+      const camOk = await ensureCameraRunning();
+      if (!camOk || !videoRef.current) {
+        if (!silentIfUnknown) setIsLoadingModel(false);
+        return;
+      }
+
+      if (!wasActive) {
+        await new Promise((r) => setTimeout(r, 260));
+      }
+
+      try {
+        if (!navigator.onLine) {
+          if (!silentIfUnknown) {
+            setCaptionText(copy.smartVisionError);
+            voiceEngine.speak(copy.smartVisionError, {rate: settingsRef.current.speechRate});
+          }
+          return;
+        }
+        const result = await identifyFaceWithServer(
+          videoRef.current,
+          people,
+          settingsRef.current.dialect,
+        );
+        if (result.matchedName || !silentIfUnknown) {
+          setCaptionText(result.text);
+          triggerHaptic([45, 35, 45], settingsRef.current.vibrationEnabled);
+          voiceEngine.speak(result.text, {rate: settingsRef.current.speechRate});
+        }
+      } catch {
+        if (!silentIfUnknown) {
+          setCaptionText(copy.smartVisionError);
+          voiceEngine.speak(copy.smartVisionError, {rate: settingsRef.current.speechRate});
+        }
+      } finally {
+        if (!silentIfUnknown) setIsLoadingModel(false);
+      }
+    },
+    [ensureCameraRunning],
+  );
+
   const handleEmergencySOS = useCallback(async () => {
     const copy = getDialectCopy(settingsRef.current.dialect);
     triggerHaptic([120, 60, 120, 60, 200], settingsRef.current.vibrationEnabled);
 
-    const emergencyContact = settingsRef.current.contacts[0];
-    if (!emergencyContact) {
+    const configuredNumbers =
+      settingsRef.current.sosNumbers.length > 0
+        ? settingsRef.current.sosNumbers
+        : settingsRef.current.contacts.map((c) => c.phone);
+
+    if (configuredNumbers.length === 0) {
       setCaptionText(copy.sosNoContacts);
       voiceEngine.speak(copy.sosNoContacts, {rate: settingsRef.current.speechRate});
-      setIsContactsOpen(true);
+      setIsSettingsOpen(true);
       return;
     }
 
@@ -569,26 +724,32 @@ export default function App() {
     voiceEngine.speak(copy.sendingSos, {rate: settingsRef.current.speechRate});
 
     const sender = settingsRef.current.userName || 'مستخدم وصلني';
-    const digitsOnly = sanitizePhone(emergencyContact.phone).replace(/\+/g, '');
+    const primaryPhone = sanitizePhone(configuredNumbers[0]);
+    const primaryDigits = primaryPhone.replace(/\+/g, '');
 
     try {
       const {mapsUrl} = await getCurrentLocationUrl();
       const sosText = `طوارئ من ${sender} عبر تطبيق وصلني! أحتاج مساعدة، ده موقعي الحالي: ${mapsUrl}`;
-      const confirmMsg = `تم تحديد موقعك وبفتح رسالة الطوارئ لـ ${emergencyContact.name}.`;
+      setSosAlertDispatch({numbers: configuredNumbers, message: sosText});
+
+      const confirmMsg =
+        configuredNumbers.length > 1
+          ? `تم تحديد موقعك، جاري إرسال رسالة الطوارئ للأرقام المحفوظة (${configuredNumbers.length} أرقام).`
+          : `تم تحديد موقعك، وبفتح رسالة الطوارئ لرقم ${primaryPhone}.`;
       setCaptionText(confirmMsg);
       voiceEngine.speak(confirmMsg, {
         rate: settingsRef.current.speechRate,
         onEnd: () => {
-          window.location.href = `https://wa.me/${digitsOnly}?text=${encodeURIComponent(sosText)}`;
+          window.location.href = `https://wa.me/${primaryDigits}?text=${encodeURIComponent(sosText)}`;
         },
       });
     } catch {
-      const fallbackMsg = `معرفتش أحدد الموقع بدقة، هتصل دلوقتي بـ ${emergencyContact.name}.`;
+      const fallbackMsg = `معرفتش أحدد الموقع بدقة، هتصل دلوقتي بالرقم ${primaryPhone}.`;
       setCaptionText(fallbackMsg);
       voiceEngine.speak(fallbackMsg, {
         rate: settingsRef.current.speechRate,
         onEnd: () => {
-          window.location.href = `tel:${sanitizePhone(emergencyContact.phone)}`;
+          window.location.href = `tel:${primaryPhone}`;
         },
       });
     }
@@ -662,29 +823,14 @@ export default function App() {
     triggerHaptic(35, settingsRef.current.vibrationEnabled);
     const updated = saveSettings({...settingsRef.current, dialect: nextDialect});
     setSettings(updated);
-    voiceEngine.setVoiceConfig(nextDialect, updated.voiceName);
+    voiceEngine.setVoiceConfig(nextDialect, 'Kore', updated.sosTriggerPhrase);
     const label = getDialectDefinition(nextDialect).label;
     const msg = getDialectCopy(nextDialect).dialectChanged(label);
     setCaptionText(msg);
     voiceEngine.speak(msg, {
       rate: updated.speechRate,
       dialect: nextDialect,
-      voiceName: updated.voiceName,
-    });
-  }, []);
-
-  const handleSelectVoice = useCallback((nextVoice: VoicePersonaId) => {
-    triggerHaptic(35, settingsRef.current.vibrationEnabled);
-    const updated = saveSettings({...settingsRef.current, voiceName: nextVoice});
-    setSettings(updated);
-    voiceEngine.setVoiceConfig(updated.dialect, nextVoice);
-    const persona = getVoicePersona(nextVoice);
-    const sample = persona.sampleGreeting(updated.dialect);
-    setCaptionText(sample);
-    voiceEngine.speak(sample, {
-      rate: updated.speechRate,
-      dialect: updated.dialect,
-      voiceName: nextVoice,
+      voiceName: 'Kore',
     });
   }, []);
 
@@ -721,9 +867,9 @@ export default function App() {
           }
           return;
         case 'change_voice':
-          if (cmd.voiceName) {
-            handleSelectVoice(cmd.voiceName);
-          }
+          voiceEngine.speak(copy.voiceChanged('صوت وصلني المعتمد'), {
+            rate: settingsRef.current.speechRate,
+          });
           return;
         case 'preload_offline':
           void handlePreloadOfflineModels();
@@ -743,6 +889,12 @@ export default function App() {
           return;
         case 'emergency_sos':
           void handleEmergencySOS();
+          return;
+        case 'save_face':
+          void handleSaveFace(cmd.targetQuery ?? '');
+          return;
+        case 'recognize_face':
+          void handleRecognizeFace(false);
           return;
         case 'start_live':
           setActiveMode('live');
@@ -875,8 +1027,9 @@ export default function App() {
       handleEmergencySOS,
       handlePreloadOfflineModels,
       handleReadOCR,
+      handleRecognizeFace,
+      handleSaveFace,
       handleSelectDialect,
-      handleSelectVoice,
       handleSmartVision,
       initiatePhoneCall,
       initiateSMS,
@@ -1053,17 +1206,17 @@ export default function App() {
       ...settings,
       userName: payload.userName,
       dialect: payload.dialect,
-      voiceName: payload.voiceName,
+      voiceName: 'Kore',
       hasHeardSafetyNotice: true,
     });
     setSettings(nextSettings);
-    voiceEngine.setVoiceConfig(payload.dialect, payload.voiceName);
+    voiceEngine.setVoiceConfig(payload.dialect, 'Kore', nextSettings.sosTriggerPhrase);
     const welcome = getDialectCopy(payload.dialect).welcomeFirstTime(payload.userName);
     setCaptionText(welcome);
     voiceEngine.speak(welcome, {
       rate: nextSettings.speechRate,
       dialect: payload.dialect,
-      voiceName: payload.voiceName,
+      voiceName: 'Kore',
       onEnd: () => {
         if (nextSettings.handsFreeVoice && voiceEngine.isSpeechRecognitionSupported()) {
           voiceEngine.startContinuousListening({
@@ -1080,7 +1233,7 @@ export default function App() {
     const prevHandsFree = settings.handsFreeVoice;
     const saved = saveSettings(next);
     setSettings(saved);
-    voiceEngine.setVoiceConfig(saved.dialect, saved.voiceName);
+    voiceEngine.setVoiceConfig(saved.dialect, 'Kore', saved.sosTriggerPhrase);
     if (prevHandsFree !== saved.handsFreeVoice) {
       if (saved.handsFreeVoice) {
         voiceEngine.startContinuousListening({
@@ -1117,7 +1270,7 @@ export default function App() {
         : 'اوصف اللي قدامي';
 
   const activeDialectDef = getDialectDefinition(settings.dialect);
-  const activeVoicePersona = getVoicePersona(settings.voiceName);
+  const activeVoicePersona = getVoicePersona('Kore');
 
   return (
     <div
@@ -1158,7 +1311,7 @@ export default function App() {
             {isOnline
               ? swOfflineReady
                 ? 'جاهز بدون نت'
-                : 'أصوات طبيعية نشطة'
+                : 'صوت طبيعي معتمد'
               : 'وضع الطيران نشط'}
           </p>
 
@@ -1380,6 +1533,43 @@ export default function App() {
                 />
               </div>
 
+              {sosAlertDispatch && (
+                <div className="rounded-2xl bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border border-[#FF5A1F]/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-extrabold text-[#FF5A1F]">
+                      إرسال الموقع لأرقام الطوارئ:
+                    </span>
+                    {sosAlertDispatch.numbers.map((phone) => {
+                      const cleanDigits = sanitizePhone(phone).replace(/\+/g, '');
+                      return (
+                        <a
+                          key={phone}
+                          href={`https://wa.me/${cleanDigits}?text=${encodeURIComponent(sosAlertDispatch.message)}`}
+                          className="text-xs font-bold px-2.5 py-1 rounded-lg bg-[#FF5A1F] text-white"
+                          dir="ltr"
+                        >
+                          واتساب {phone}
+                        </a>
+                      );
+                    })}
+                    <a
+                      href={`sms:${sanitizePhone(sosAlertDispatch.numbers[0])}?body=${encodeURIComponent(sosAlertDispatch.message)}`}
+                      className="text-xs font-bold px-2.5 py-1 rounded-lg bg-[#111827] text-white"
+                    >
+                      رسالة SMS
+                    </a>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSosAlertDispatch(null)}
+                    aria-label="إخفاء شريط الطوارئ"
+                    className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-lg text-[#FF5A1F] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" strokeWidth={2} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+
               {/* Compact Bottom Controls Row */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <UiverseGliderTabs
@@ -1530,7 +1720,7 @@ export default function App() {
                   })}
                 </div>
 
-                {/* Tab 1: Realistic Fish Audio Voices & Arabic Dialects */}
+                {/* Tab 1: Single Approved Fish Audio Voice & Arabic Dialects */}
                 {activeExtraTab === 'voice' && (
                   <div className="space-y-4 pt-1">
                     <div className="flex items-center justify-between gap-2">
@@ -1540,7 +1730,7 @@ export default function App() {
                           strokeWidth={1.75}
                           aria-hidden="true"
                         />
-                        <span>أصوات طبيعية ولهجات حقيقية</span>
+                        <span>الصوت المعتمد واللهجات</span>
                       </span>
                       <span className="text-xs font-bold text-[#FF5A1F]">
                         {activeDialectDef.label} · {activeVoicePersona.nameAr}
@@ -1574,31 +1764,16 @@ export default function App() {
                       </div>
                     </div>
 
-                    <div className="space-y-2">
-                      <p className="text-xs font-bold text-[#4B5563] dark:text-[#94A3B8]">
-                        اختار الصوت الواقعي (أو قول: غير الصوت لكريم):
-                      </p>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                        {VOICE_PERSONAS.map((v) => {
-                          const active = settings.voiceName === v.id;
-                          return (
-                            <button
-                              key={v.id}
-                              type="button"
-                              onClick={() => handleSelectVoice(v.id)}
-                              aria-pressed={active}
-                              className={`interactive-control min-h-[44px] px-3 py-1.5 rounded-xl border text-right flex items-center justify-between gap-1.5 cursor-pointer ${
-                                active
-                                  ? 'bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border-[#FF5A1F] text-[#FF5A1F]'
-                                  : 'bg-[#F8F9FA] dark:bg-[#0F172A] border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC]'
-                              }`}
-                            >
-                              <span className="text-xs font-extrabold">{v.nameAr}</span>
-                              <Volume2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                            </button>
-                          );
-                        })}
+                    <div className="rounded-2xl bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border border-[#FF5A1F]/30 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-extrabold text-[#111827] dark:text-[#F8FAFC]">
+                          {activeVoicePersona.nameAr}
+                        </p>
+                        <p className="text-[11px] text-[#4B5563] dark:text-[#94A3B8]">
+                          تم اعتماد صوت واحد ثابت وواضح في التطبيق بالكامل.
+                        </p>
                       </div>
+                      <Volume2 className="w-4 h-4 text-[#FF5A1F] shrink-0" strokeWidth={1.75} aria-hidden="true" />
                     </div>
                   </div>
                 )}
@@ -1711,12 +1886,23 @@ export default function App() {
 
                       <button
                         type="button"
+                        onClick={() => void handleRecognizeFace(false)}
+                        className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-right hover:bg-white dark:hover:bg-[#334155]/40 hover:border-[#FF5A1F]/40 cursor-pointer flex items-center gap-2.5"
+                      >
+                        <Users className="w-4 h-4 text-[#FF5A1F] shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                        <span className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC]">
+                          مين قدامي (الوجوه)
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => void handleEmergencySOS()}
-                        className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border border-[#FF5A1F]/40 text-right hover:bg-[#FF5A1F] hover:text-white cursor-pointer flex items-center gap-2.5 group"
+                        className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border border-[#FF5A1F]/40 text-right hover:bg-[#FF5A1F] hover:text-white cursor-pointer flex items-center gap-2.5 group col-span-2 sm:col-span-1"
                       >
                         <Siren className="w-4 h-4 text-[#FF5A1F] group-hover:text-white shrink-0" strokeWidth={1.75} aria-hidden="true" />
                         <span className="text-sm font-bold text-[#FF5A1F] group-hover:text-white">
-                          طوارئ وإرسال الموقع
+                          طوارئ ({settings.sosTriggerPhrase || 'نجدة'})
                         </span>
                       </button>
                     </div>
@@ -1869,7 +2055,7 @@ export default function App() {
                     الإعدادات
                   </h2>
                   <p className="text-xs text-[#4B5563] dark:text-[#94A3B8] truncate">
-                    الاسم، سرعة الصوت، الفلاش التلقائي، الاهتزاز
+                    كلمة وأرقام الطوارئ، صور الوجوه، سرعة الصوت، الفلاش التلقائي
                   </p>
                 </div>
               </div>

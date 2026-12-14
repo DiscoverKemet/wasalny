@@ -1,14 +1,18 @@
-import React, {useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
-  AudioLines,
   Check,
   Download,
   Globe,
   HardDriveDownload,
   Mic,
+  Plus,
   ShieldAlert,
+  Siren,
   Smartphone,
   SunMoon,
+  Trash2,
+  Upload,
+  Users,
   Volume2,
   X,
   Zap,
@@ -17,12 +21,16 @@ import {
   ARABIC_DIALECTS,
   getDialectCopy,
   getDialectDefinition,
-  getVoicePersona,
-  VOICE_PERSONAS,
   type ArabicDialect,
-  type VoicePersonaId,
 } from '../modules/dialect-voices';
-import {sanitizeText, triggerHaptic, type UserSettings} from '../modules/storage';
+import {resizeImageFileToDataUrl} from '../modules/smart-tools';
+import {
+  sanitizePhone,
+  sanitizeText,
+  triggerHaptic,
+  type KnownPerson,
+  type UserSettings,
+} from '../modules/storage';
 import {voiceEngine} from '../modules/voice-engine';
 import {PWAInstallButton} from './PWAInstallButton';
 import {UiverseAnimatedInput} from './uiverse/UiverseAnimatedInput';
@@ -52,6 +60,22 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [nameDraft, setNameDraft] = useState(settings.userName);
   const [savedFeedback, setSavedFeedback] = useState(false);
 
+  const [sosPhraseDraft, setSosPhraseDraft] = useState(settings.sosTriggerPhrase || 'نجدة');
+  const [sosPhraseSaved, setSosPhraseSaved] = useState(false);
+  const [sosPhoneDraft, setSosPhoneDraft] = useState('');
+
+  const [faceNameDraft, setFaceNameDraft] = useState('');
+  const [faceUploadError, setFaceUploadError] = useState('');
+  const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
+  const faceFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setNameDraft(settings.userName);
+      setSosPhraseDraft(settings.sosTriggerPhrase || 'نجدة');
+    }
+  }, [isOpen, settings.userName, settings.sosTriggerPhrase]);
+
   if (!isOpen) return null;
 
   const copy = getDialectCopy(settings.dialect);
@@ -71,7 +95,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     triggerHaptic(35, settings.vibrationEnabled);
     const updated = {...settings, dialect: nextDialect};
     onUpdateSettings(updated);
-    voiceEngine.setVoiceConfig(nextDialect, settings.voiceName);
+    voiceEngine.setVoiceConfig(nextDialect, settings.voiceName, settings.sosTriggerPhrase);
     const label = getDialectDefinition(nextDialect).label;
     const nextCopy = getDialectCopy(nextDialect);
     voiceEngine.speak(nextCopy.dialectChanged(label), {
@@ -81,16 +105,82 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     });
   };
 
-  const handleVoiceChange = (nextVoice: VoicePersonaId) => {
-    triggerHaptic(35, settings.vibrationEnabled);
-    const updated = {...settings, voiceName: nextVoice};
+  const handleSaveSosPhrase = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = sanitizeText(sosPhraseDraft, 40) || 'نجدة';
+    setSosPhraseDraft(cleaned);
+    triggerHaptic(40, settings.vibrationEnabled);
+    const updated = {...settings, sosTriggerPhrase: cleaned};
     onUpdateSettings(updated);
-    voiceEngine.setVoiceConfig(settings.dialect, nextVoice);
-    const persona = getVoicePersona(nextVoice);
-    voiceEngine.speak(persona.sampleGreeting(settings.dialect), {
-      rate: settings.speechRate,
-      dialect: settings.dialect,
-      voiceName: nextVoice,
+    voiceEngine.setVoiceConfig(settings.dialect, settings.voiceName, cleaned);
+    setSosPhraseSaved(true);
+    voiceEngine.speak(`تم تحديد كلمة الطوارئ: ${cleaned}.`, {rate: settings.speechRate});
+    setTimeout(() => setSosPhraseSaved(false), 2500);
+  };
+
+  const handleAddSosNumber = (rawNumber: string) => {
+    const cleanPhone = sanitizePhone(rawNumber);
+    if (cleanPhone.length < 3) return;
+    if (settings.sosNumbers.includes(cleanPhone)) {
+      setSosPhoneDraft('');
+      return;
+    }
+    triggerHaptic(35, settings.vibrationEnabled);
+    const nextNumbers = [...settings.sosNumbers, cleanPhone].slice(0, 8);
+    onUpdateSettings({...settings, sosNumbers: nextNumbers});
+    setSosPhoneDraft('');
+    voiceEngine.speak('تمت إضافة رقم الطوارئ.', {rate: settings.speechRate});
+  };
+
+  const handleRemoveSosNumber = (phoneToRemove: string) => {
+    triggerHaptic(30, settings.vibrationEnabled);
+    onUpdateSettings({
+      ...settings,
+      sosNumbers: settings.sosNumbers.filter((n) => n !== phoneToRemove),
+    });
+  };
+
+  const handleFacePhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const cleanedName = sanitizeText(faceNameDraft, 36);
+    if (!cleanedName) {
+      setFaceUploadError('اكتب اسم الشخص الأول قبل اختيار الصورة.');
+      return;
+    }
+
+    setFaceUploadError('');
+    setIsProcessingPhoto(true);
+    try {
+      const photoDataUrl = await resizeImageFileToDataUrl(file);
+      const newPerson: KnownPerson = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: cleanedName,
+        photoDataUrl,
+        createdAt: Date.now(),
+      };
+      const filtered = settings.knownPeople.filter((p) => p.name !== cleanedName);
+      onUpdateSettings({
+        ...settings,
+        knownPeople: [newPerson, ...filtered].slice(0, 12),
+      });
+      setFaceNameDraft('');
+      triggerHaptic([40, 30, 40], settings.vibrationEnabled);
+      voiceEngine.speak(copy.saveFaceSuccess(cleanedName), {rate: settings.speechRate});
+    } catch (err) {
+      setFaceUploadError(err instanceof Error ? err.message : 'تعذر تحميل الصورة.');
+    } finally {
+      setIsProcessingPhoto(false);
+    }
+  };
+
+  const handleRemoveKnownPerson = (id: string) => {
+    triggerHaptic(30, settings.vibrationEnabled);
+    onUpdateSettings({
+      ...settings,
+      knownPeople: settings.knownPeople.filter((p) => p.id !== id),
     });
   };
 
@@ -232,42 +322,192 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </div>
           </section>
 
-          {/* Realistic Voice Persona Picker */}
-          <section className="py-5 space-y-3">
-            <h3 className="text-base font-bold text-[#111827] dark:text-[#F8FAFC] flex items-center gap-2">
-              <AudioLines className="w-4 h-4 text-[#FF5A1F]" strokeWidth={1.75} aria-hidden="true" />
-              <span>الصوت الواقعي</span>
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {VOICE_PERSONAS.map((v) => {
-                const active = settings.voiceName === v.id;
-                return (
-                  <button
-                    key={v.id}
-                    type="button"
-                    onClick={() => handleVoiceChange(v.id)}
-                    aria-pressed={active}
-                    className={`interactive-control min-h-[50px] px-3.5 py-2 rounded-xl border text-right flex items-center justify-between gap-2 cursor-pointer ${
-                      active
-                        ? 'bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border-[#FF5A1F] text-[#111827] dark:text-[#F8FAFC]'
-                        : 'bg-[#F8F9FA] dark:bg-[#0F172A] border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC]'
-                    }`}
-                  >
-                    <div>
-                      <p className="text-sm font-extrabold">{v.nameAr}</p>
-                      <p className="text-[11px] text-[#4B5563] dark:text-[#94A3B8]">{v.roleAr}</p>
-                    </div>
-                    <Volume2
-                      className={`w-4 h-4 shrink-0 ${
-                        active ? 'text-[#FF5A1F]' : 'text-[#9CA3AF] dark:text-[#64748B]'
-                      }`}
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
-                  </button>
-                );
-              })}
+          {/* Custom SOS Word & Numbers */}
+          <section className="py-5 space-y-4">
+            <div className="space-y-1">
+              <h3 className="text-base font-bold text-[#111827] dark:text-[#F8FAFC] flex items-center gap-2">
+                <Siren className="w-4 h-4 text-[#FF5A1F]" strokeWidth={1.75} aria-hidden="true" />
+                <span>كلمة وأرقام الطوارئ (بدل نجدة)</span>
+              </h3>
+              <p className="text-xs text-[#4B5563] dark:text-[#94A3B8]">
+                لما تقول الكلمة المحددة، التطبيق بيبعت موقعك فوراً للأرقام المكتوبة هنا.
+              </p>
             </div>
+
+            <form onSubmit={handleSaveSosPhrase} className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={sosPhraseDraft}
+                onChange={(e) => setSosPhraseDraft(e.target.value)}
+                maxLength={40}
+                placeholder="مثال: ساعدني أو اسم سري"
+                aria-label="كلمة تفعيل الطوارئ الصوتية"
+                className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-sm font-bold text-[#111827] dark:text-[#F8FAFC]"
+              />
+              <button
+                type="submit"
+                className="interactive-control min-h-[44px] px-4 rounded-xl bg-[#FF5A1F] text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 hover:bg-[#E04810] cursor-pointer shrink-0"
+              >
+                <Check className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                <span>{sosPhraseSaved ? 'تم الحفظ' : 'احفظ الكلمة'}</span>
+              </button>
+            </form>
+
+            <div className="space-y-2">
+              <div className="flex gap-2">
+                <input
+                  type="tel"
+                  dir="ltr"
+                  value={sosPhoneDraft}
+                  onChange={(e) => setSosPhoneDraft(e.target.value)}
+                  placeholder="أضف رقم طوارئ (مثال: 01012345678)"
+                  aria-label="إضافة رقم طوارئ جديد"
+                  className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-sm font-bold text-[#111827] dark:text-[#F8FAFC]"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleAddSosNumber(sosPhoneDraft)}
+                  className="interactive-control min-h-[44px] px-4 rounded-xl bg-[#111827] dark:bg-[#334155] text-white font-bold text-xs inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer shrink-0"
+                >
+                  <Plus className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                  <span>إضافة رقم</span>
+                </button>
+              </div>
+
+              {settings.contacts.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-[#4B5563] dark:text-[#94A3B8]">
+                    أضف سريعاً من أرقامك:
+                  </span>
+                  {settings.contacts.slice(0, 4).map((c) => {
+                    const alreadyAdded = settings.sosNumbers.includes(c.phone);
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        disabled={alreadyAdded}
+                        onClick={() => handleAddSosNumber(c.phone)}
+                        className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 text-[#FF5A1F] border border-[#FF5A1F]/30 disabled:opacity-45 cursor-pointer"
+                      >
+                        + {c.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {settings.sosNumbers.length > 0 && (
+                <ul className="space-y-1.5 pt-1">
+                  {settings.sosNumbers.map((phone) => (
+                    <li
+                      key={phone}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155]"
+                    >
+                      <span
+                        dir="ltr"
+                        className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC] tabular-nums"
+                      >
+                        {phone}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveSosNumber(phone)}
+                        aria-label={`حذف رقم الطوارئ ${phone}`}
+                        className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-[#EF4444] hover:bg-[#EF4444]/10 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
+
+          {/* Family & Helper Face Recognition Upload */}
+          <section className="py-5 space-y-4">
+            <div className="space-y-1">
+              <h3 className="text-base font-bold text-[#111827] dark:text-[#F8FAFC] flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#FF5A1F]" strokeWidth={1.75} aria-hidden="true" />
+                <span>التعرّف على الوجوه (الأهل والأصحاب)</span>
+              </h3>
+              <p className="text-xs text-[#4B5563] dark:text-[#94A3B8] leading-relaxed">
+                يمكن للأب أو الأم أو أي مرافق مبصر إضافة اسم الشخص وصورته من الجهاز هنا، أو قول «ده فلان» قدام الكاميرا لحفظه.
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={faceNameDraft}
+                onChange={(e) => {
+                  setFaceNameDraft(e.target.value);
+                  setFaceUploadError('');
+                }}
+                maxLength={36}
+                placeholder="اسم الشخص (مثال: ماما، بابا، أحمد)"
+                aria-label="اسم الشخص المراد حفظ صورته"
+                className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] text-sm font-bold text-[#111827] dark:text-[#F8FAFC]"
+              />
+              <input
+                ref={faceFileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => void handleFacePhotoSelected(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={isProcessingPhoto}
+                onClick={() => {
+                  if (!sanitizeText(faceNameDraft, 36)) {
+                    setFaceUploadError('اكتب اسم الشخص الأول قبل اختيار الصورة.');
+                    return;
+                  }
+                  faceFileInputRef.current?.click();
+                }}
+                className="interactive-control min-h-[44px] px-4 rounded-xl bg-[#FF5A1F] text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 hover:bg-[#E04810] disabled:opacity-60 cursor-pointer shrink-0"
+              >
+                <Upload className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                <span>{isProcessingPhoto ? 'جاري الحفظ...' : 'اختر صورة من الجهاز'}</span>
+              </button>
+            </div>
+
+            {faceUploadError && (
+              <p role="alert" className="text-xs font-bold text-[#EF4444]">
+                {faceUploadError}
+              </p>
+            )}
+
+            {settings.knownPeople.length > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
+                {settings.knownPeople.map((person) => (
+                  <div
+                    key={person.id}
+                    className="rounded-2xl bg-[#F8F9FA] dark:bg-[#0F172A] border border-[#E5E7EB] dark:border-[#334155] p-2 flex items-center gap-2"
+                  >
+                    <img
+                      src={person.photoDataUrl}
+                      alt={person.name}
+                      className="w-11 h-11 rounded-xl object-cover shrink-0 border border-[#E5E7EB] dark:border-[#334155]"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-extrabold text-[#111827] dark:text-[#F8FAFC] truncate">
+                        {person.name}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveKnownPerson(person.id)}
+                      aria-label={`حذف وجه ${person.name}`}
+                      className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-[#EF4444] hover:bg-[#EF4444]/10 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
 
           {/* Light / Dark Theme Row */}

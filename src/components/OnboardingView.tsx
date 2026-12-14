@@ -1,7 +1,6 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   ArrowLeft,
-  AudioLines,
   Eye,
   Globe,
   Mic,
@@ -13,8 +12,6 @@ import {
   ARABIC_DIALECTS,
   getDialectCopy,
   getDialectDefinition,
-  getVoicePersona,
-  VOICE_PERSONAS,
   type ArabicDialect,
   type VoicePersonaId,
 } from '../modules/dialect-voices';
@@ -133,20 +130,6 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
           return;
         }
 
-        if (intent.voiceName) {
-          const vLabel = getVoicePersona(intent.voiceName).nameAr;
-          const promptMsg = copy.onboardingSwitchVoicePromptName(vLabel);
-          setVoiceFeedback(promptMsg);
-          voiceEngine.speak(promptMsg, {
-            dialect: nextDialect,
-            voiceName: nextVoice,
-            onEnd: () => {
-              if (!hasCompletedRef.current) startVoiceNameCapture();
-            },
-          });
-          return;
-        }
-
         const retryMsg = copy.onboardingHeardNothing;
         setVoiceFeedback(retryMsg);
         voiceEngine.speak(retryMsg, {
@@ -213,20 +196,6 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
           startVoiceNameCapture();
         }
       },
-    });
-  };
-
-  const handleSelectVoice = (nextVoice: VoicePersonaId) => {
-    triggerHaptic(35, true);
-    setVoiceName(nextVoice);
-    voiceRef.current = nextVoice;
-    voiceEngine.setVoiceConfig(dialectRef.current, nextVoice);
-    const persona = getVoicePersona(nextVoice);
-    const sample = persona.sampleGreeting(dialectRef.current);
-    setVoiceFeedback(sample);
-    voiceEngine.speak(sample, {
-      dialect: dialectRef.current,
-      voiceName: nextVoice,
     });
   };
 
@@ -304,10 +273,10 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 مساعد بصري وصوتي بالذكاء الاصطناعي بدون لمس
               </p>
               <h1 className="text-3xl sm:text-4xl lg:text-[40px] font-extrabold text-[#111827] dark:text-[#F8FAFC] leading-[1.25] [text-wrap:balance]">
-                {copy.onboardingTitle} — بلهجتك وبصوت واقعي تختاره بنفسك
+                {copy.onboardingTitle} — مساعدك البصري بلهجتك
               </h1>
               <p className="text-base text-[#4B5563] dark:text-[#94A3B8] leading-relaxed max-w-xl">
-                بيتكلم معاك مصري بشكل افتراضي، وتقدر تغير اللهجة لأي لهجة عربية وتختار الصوت اللي يريحك بالصوت أو اللمس من الصفحة دي مباشرة.
+                بيتكلم معاك مصري بشكل افتراضي بصوت طبيعي معتمد، وتقدر تغير اللهجة لأي لهجة عربية بالصوت أو اللمس من هنا مباشرة.
               </p>
             </div>
 
@@ -339,50 +308,6 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                       }`}
                     >
                       <span className="block text-sm">{d.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Realistic Neural Voice Picker */}
-            <div className="surface-card rounded-3xl p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-base font-extrabold text-[#111827] dark:text-[#F8FAFC] flex items-center gap-2">
-                  <AudioLines className="w-4 h-4 text-[#FF5A1F]" strokeWidth={1.75} aria-hidden="true" />
-                  <span>اختار الصوت الواقعي</span>
-                </h2>
-                <span className="text-xs font-semibold text-[#4B5563] dark:text-[#94A3B8]">
-                  أصوات طبيعية بالذكاء الاصطناعي
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {VOICE_PERSONAS.map((v) => {
-                  const active = voiceName === v.id;
-                  return (
-                    <button
-                      key={v.id}
-                      type="button"
-                      onClick={() => handleSelectVoice(v.id)}
-                      aria-pressed={active}
-                      className={`interactive-control min-h-[54px] px-3.5 py-2.5 rounded-2xl border text-right flex items-center justify-between gap-2 cursor-pointer ${
-                        active
-                          ? 'bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border-[#FF5A1F] text-[#111827] dark:text-[#F8FAFC]'
-                          : 'bg-[#F8F9FA] dark:bg-[#0F172A] border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] hover:border-[#FF5A1F]/50'
-                      }`}
-                    >
-                      <div>
-                        <p className="text-sm font-extrabold">{v.nameAr}</p>
-                        <p className="text-xs text-[#4B5563] dark:text-[#94A3B8]">{v.roleAr}</p>
-                      </div>
-                      <Volume2
-                        className={`w-4 h-4 shrink-0 ${
-                          active ? 'text-[#FF5A1F]' : 'text-[#9CA3AF] dark:text-[#64748B]'
-                        }`}
-                        strokeWidth={1.75}
-                        aria-hidden="true"
-                      />
                     </button>
                   );
                 })}

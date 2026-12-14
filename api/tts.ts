@@ -10,7 +10,7 @@ interface VercelResponseLike {
   json(data: unknown): void;
 }
 
-const ALLOWED_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+const FIXED_FISH_VOICE_ID = '2632267c-b664-40fa-8102-d32914b0c4ac';
 
 const DIALECT_STYLES: Record<string, string> = {
   eg: 'Speak in natural, warm, expressive Egyptian Arabic (Cairene dialect). Sound genuinely human, helpful, and conversational—never robotic.',
@@ -20,84 +20,18 @@ const DIALECT_STYLES: Record<string, string> = {
   msa: 'Speak in natural, warm Modern Standard Arabic. Sound genuinely human, articulate, and reassuring—never robotic.',
 };
 
-const FISH_DIALECT_QUERY: Record<string, string[]> = {
-  eg: ['مصري', 'egyptian', 'مصرية'],
-  sa: ['خليجي', 'سعودي', 'saudi', 'gulf'],
-  lb: ['شامي', 'سوري', 'لبناني', 'levantine'],
-  ma: ['مغربي', 'دارجة', 'moroccan'],
-  msa: ['عربي', 'فصحى', 'arabic'],
-};
-
-const fishModelCache = new Map<string, string[]>();
-
-async function resolveFishVoiceIds(apiKey: string, dialect: string): Promise<string[]> {
-  const envOverride =
-    dialect === 'eg'
-      ? process.env.FISH_VOICE_EG
-      : dialect === 'sa'
-        ? process.env.FISH_VOICE_SA
-        : dialect === 'lb'
-          ? process.env.FISH_VOICE_LB
-          : dialect === 'ma'
-            ? process.env.FISH_VOICE_MA
-            : process.env.FISH_VOICE_MSA;
-
-  if (envOverride && envOverride.trim()) {
-    return [envOverride.trim()];
-  }
-
-  const cached = fishModelCache.get(dialect);
-  if (cached && cached.length > 0) return cached;
-
-  const keywords = FISH_DIALECT_QUERY[dialect] ?? FISH_DIALECT_QUERY.eg;
-  const ids: string[] = [];
-
-  for (const kw of keywords) {
-    try {
-      const url = `https://api.fish.audio/model?page_number=1&page_size=10&language=ar&title=${encodeURIComponent(kw)}`;
-      const res = await fetch(url, {
-        headers: {Authorization: `Bearer ${apiKey}`},
-      });
-      if (!res.ok) continue;
-      const json = (await res.json()) as {items?: Array<{_id?: string}>};
-      for (const item of json.items ?? []) {
-        if (item._id && !ids.includes(item._id)) {
-          ids.push(item._id);
-        }
-      }
-      if (ids.length >= 5) break;
-    } catch {
-      // try next
-    }
-  }
-
-  if (ids.length > 0) {
-    fishModelCache.set(dialect, ids);
-  }
-  return ids;
-}
-
 async function synthesizeWithFishAudio(
   apiKey: string,
   text: string,
-  dialect: string,
-  voiceName: string,
 ): Promise<{audioBase64: string; mimeType: string; provider: 'fishaudio'} | null> {
-  const candidates = await resolveFishVoiceIds(apiKey, dialect);
-  const voiceOrder = ['Kore', 'Puck', 'Charon', 'Zephyr', 'Fenrir'];
-  const slot = Math.max(0, voiceOrder.indexOf(voiceName));
-  const referenceId = candidates.length > 0 ? candidates[slot % candidates.length] : undefined;
-
-  const payload: Record<string, unknown> = {
+  const payload = {
     text,
+    reference_id: FIXED_FISH_VOICE_ID,
     format: 'mp3',
     mp3_bitrate: 128,
     normalize: true,
     language: 'ar',
   };
-  if (referenceId) {
-    payload.reference_id = referenceId;
-  }
 
   const response = await fetch('https://api.fish.audio/v1/tts', {
     method: 'POST',
@@ -141,7 +75,6 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
 
   const body = (req.body ?? {}) as {
     text?: unknown;
-    voiceName?: unknown;
     dialect?: unknown;
   };
 
@@ -152,16 +85,13 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
     return;
   }
 
-  const requestedVoice = typeof body.voiceName === 'string' ? body.voiceName : 'Kore';
-  const voiceName = ALLOWED_VOICES.has(requestedVoice) ? requestedVoice : 'Kore';
-
   const requestedDialect = typeof body.dialect === 'string' ? body.dialect : 'eg';
   const style = DIALECT_STYLES[requestedDialect] ?? DIALECT_STYLES.eg;
 
   const fishKey = process.env.FISH_AUDIO_API_KEY;
   if (fishKey) {
     try {
-      const fishResult = await synthesizeWithFishAudio(fishKey, cleanText, requestedDialect, voiceName);
+      const fishResult = await synthesizeWithFishAudio(fishKey, cleanText);
       if (fishResult) {
         res.status(200).json(fishResult);
         return;
@@ -196,7 +126,7 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
         responseModalities: ['AUDIO'],
         speechConfig: {
           voiceConfig: {
-            prebuiltVoiceConfig: {voiceName},
+            prebuiltVoiceConfig: {voiceName: 'Kore'},
           },
         },
       },

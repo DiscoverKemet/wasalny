@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
-import {GoogleGenAI, ThinkingLevel} from '@google/genai';
+import {GoogleGenAI, ThinkingLevel, Type} from '@google/genai';
 import path from 'path';
 import {fileURLToPath} from 'url';
 import {createServer as createViteServer} from 'vite';
@@ -8,7 +8,7 @@ import {createServer as createViteServer} from 'vite';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const ALLOWED_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+const FIXED_FISH_VOICE_ID = '2632267c-b664-40fa-8102-d32914b0c4ac';
 
 const DIALECT_STYLES: Record<string, string> = {
   eg: 'Speak in natural, warm, expressive Egyptian Arabic (Cairene dialect). Sound genuinely human, helpful, and conversational—never robotic.',
@@ -18,116 +18,18 @@ const DIALECT_STYLES: Record<string, string> = {
   msa: 'Speak in natural, warm Modern Standard Arabic. Sound genuinely human, articulate, and reassuring—never robotic.',
 };
 
-const FISH_DIALECT_QUERY: Record<string, string[]> = {
-  eg: ['مصري', 'egyptian', 'مصرية'],
-  sa: ['خليجي', 'سعودي', 'saudi', 'gulf'],
-  lb: ['شامي', 'سوري', 'لبناني', 'levantine'],
-  ma: ['مغربي', 'دارجة', 'moroccan'],
-  msa: ['عربي', 'فصحى', 'arabic'],
-};
-
-const VOICE_GENDER_HINT: Record<string, 'female' | 'male'> = {
-  Kore: 'female',
-  Zephyr: 'female',
-  Puck: 'male',
-  Charon: 'male',
-  Fenrir: 'male',
-};
-
-const fishModelCache = new Map<string, string[]>();
-
-async function resolveFishVoiceIds(
-  apiKey: string,
-  dialect: string,
-): Promise<string[]> {
-  const envOverride =
-    dialect === 'eg'
-      ? process.env.FISH_VOICE_EG
-      : dialect === 'sa'
-        ? process.env.FISH_VOICE_SA
-        : dialect === 'lb'
-          ? process.env.FISH_VOICE_LB
-          : dialect === 'ma'
-            ? process.env.FISH_VOICE_MA
-            : process.env.FISH_VOICE_MSA;
-
-  if (envOverride && envOverride.trim()) {
-    return [envOverride.trim()];
-  }
-
-  const cached = fishModelCache.get(dialect);
-  if (cached && cached.length > 0) return cached;
-
-  const keywords = FISH_DIALECT_QUERY[dialect] ?? FISH_DIALECT_QUERY.eg;
-  const ids: string[] = [];
-
-  for (const kw of keywords) {
-    try {
-      const url = `https://api.fish.audio/model?page_number=1&page_size=10&language=ar&title=${encodeURIComponent(kw)}`;
-      const res = await fetch(url, {
-        headers: {Authorization: `Bearer ${apiKey}`},
-      });
-      if (!res.ok) continue;
-      const json = (await res.json()) as {items?: Array<{_id?: string}>};
-      for (const item of json.items ?? []) {
-        if (item._id && !ids.includes(item._id)) {
-          ids.push(item._id);
-        }
-      }
-      if (ids.length >= 5) break;
-    } catch {
-      // try next query
-    }
-  }
-
-  if (ids.length === 0) {
-    try {
-      const res = await fetch('https://api.fish.audio/model?page_number=1&page_size=10&language=ar', {
-        headers: {Authorization: `Bearer ${apiKey}`},
-      });
-      if (res.ok) {
-        const json = (await res.json()) as {items?: Array<{_id?: string}>};
-        for (const item of json.items ?? []) {
-          if (item._id && !ids.includes(item._id)) {
-            ids.push(item._id);
-          }
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  if (ids.length > 0) {
-    fishModelCache.set(dialect, ids);
-  }
-  return ids;
-}
-
 async function synthesizeWithFishAudio(
   apiKey: string,
   text: string,
-  dialect: string,
-  voiceName: string,
 ): Promise<{audioBase64: string; mimeType: string; provider: 'fishaudio'} | null> {
-  const candidates = await resolveFishVoiceIds(apiKey, dialect);
-  const voiceOrder = ['Kore', 'Puck', 'Charon', 'Zephyr', 'Fenrir'];
-  const slot = Math.max(0, voiceOrder.indexOf(voiceName));
-  const referenceId =
-    candidates.length > 0
-      ? candidates[slot % candidates.length]
-      : undefined;
-
-  const payload: Record<string, unknown> = {
+  const payload = {
     text,
+    reference_id: FIXED_FISH_VOICE_ID,
     format: 'mp3',
     mp3_bitrate: 128,
     normalize: true,
     language: 'ar',
   };
-  if (referenceId) {
-    payload.reference_id = referenceId;
-  }
 
   const response = await fetch('https://api.fish.audio/v1/tts', {
     method: 'POST',
@@ -216,6 +118,7 @@ async function startServer() {
       mimeType?: unknown;
       mode?: unknown;
       dialect?: unknown;
+      knownPeople?: unknown;
     };
 
     const imageBase64 = typeof body?.imageBase64 === 'string' ? body.imageBase64.trim() : '';
@@ -228,9 +131,101 @@ async function startServer() {
       typeof body?.mimeType === 'string' && body.mimeType.startsWith('image/')
         ? body.mimeType
         : 'image/jpeg';
-    const mode = body?.mode === 'medicine' ? 'medicine' : 'money';
+    const mode =
+      body?.mode === 'medicine' ? 'medicine' : body?.mode === 'face' ? 'face' : 'money';
     const dialect = typeof body?.dialect === 'string' ? body.dialect : 'eg';
     const dialectRule = VISION_DIALECT_INSTRUCTIONS[dialect] ?? VISION_DIALECT_INSTRUCTIONS.eg;
+
+    if (mode === 'face') {
+      const rawPeople = Array.isArray(body?.knownPeople) ? body.knownPeople : [];
+      const knownPeople = rawPeople
+        .filter(
+          (p): p is {name: string; imageBase64: string; mimeType?: string} =>
+            Boolean(p) &&
+            typeof p.name === 'string' &&
+            typeof p.imageBase64 === 'string' &&
+            p.name.trim().length > 0 &&
+            p.imageBase64.trim().length > 0,
+        )
+        .slice(0, 8);
+
+      if (knownPeople.length === 0) {
+        res.json({
+          text: 'لسه مفيش وجوه متسجلة. قول ده فلان لما يكون قدام الكاميرا، أو ضيف صورته من الإعدادات.',
+          matchedName: null,
+        });
+        return;
+      }
+
+      const parts: Array<
+        | {text: string}
+        | {inlineData: {mimeType: string; data: string}}
+      > = [];
+
+      for (const person of knownPeople) {
+        parts.push({text: `الصورة المرجعية للشخص المسجل باسم "${person.name}":`});
+        parts.push({
+          inlineData: {
+            mimeType:
+              typeof person.mimeType === 'string' && person.mimeType.startsWith('image/')
+                ? person.mimeType
+                : 'image/jpeg',
+            data: person.imageBase64,
+          },
+        });
+      }
+
+      parts.push({text: 'الصورة المباشرة من الكاميرا الآن:'});
+      parts.push({inlineData: {mimeType, data: imageBase64}});
+      parts.push({
+        text: 'قارن الوجه في الصورة المباشرة بالصور المرجعية. إذا تطابق مع أحد المسجلين بنسبة واضحة، ضع اسمه في matchedName واذكر في spokenText أنه أمام الكاميرا الآن. إذا لم يطابق أو لم يكن هناك وجه واضح، اجعل matchedName فارغاً (null) واكتب وصفاً مختصراً في spokenText.',
+      });
+
+      try {
+        const response = await visionAi.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: {parts},
+          config: {
+            systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
+            thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                matchedName: {
+                  type: Type.STRING,
+                  nullable: true,
+                  description: 'Exact saved name if matched, otherwise null.',
+                },
+                spokenText: {
+                  type: Type.STRING,
+                  description: 'Short natural Arabic spoken sentence for the blind user.',
+                },
+              },
+              required: ['spokenText'],
+            },
+          },
+        });
+
+        const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+          matchedName?: string | null;
+          spokenText?: string;
+        };
+
+        res.json({
+          text: (parsed.spokenText ?? 'في شخص قدامك لكن مش واضح إنه من القائمة المسجلة.')
+            .replace(/[*#_`]/g, '')
+            .trim(),
+          matchedName: parsed.matchedName || null,
+        });
+        return;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Face recognition failed.';
+        res.status(502).json({error: message});
+        return;
+      }
+    }
+
     const taskPrompt = VISION_MODE_PROMPTS[mode];
 
     try {
@@ -273,7 +268,6 @@ async function startServer() {
   app.post('/api/tts', async (req, res) => {
     const body = req.body as {
       text?: unknown;
-      voiceName?: unknown;
       dialect?: unknown;
     };
 
@@ -284,22 +278,14 @@ async function startServer() {
       return;
     }
 
-    const requestedVoice = typeof body?.voiceName === 'string' ? body.voiceName : 'Kore';
-    const voiceName = ALLOWED_VOICES.has(requestedVoice) ? requestedVoice : 'Kore';
-
     const requestedDialect = typeof body?.dialect === 'string' ? body.dialect : 'eg';
     const style = DIALECT_STYLES[requestedDialect] ?? DIALECT_STYLES.eg;
 
-    // 1. Prefer Fish Audio for realistic Arabic dialect voices when configured
+    // 1. Always use the single approved Fish Audio voice when configured
     const fishKey = process.env.FISH_AUDIO_API_KEY;
     if (fishKey) {
       try {
-        const fishResult = await synthesizeWithFishAudio(
-          fishKey,
-          cleanText,
-          requestedDialect,
-          voiceName,
-        );
+        const fishResult = await synthesizeWithFishAudio(fishKey, cleanText);
         if (fishResult) {
           res.json(fishResult);
           return;
@@ -309,7 +295,7 @@ async function startServer() {
       }
     }
 
-    // 2. Fallback to Gemini 3.8 Neural TTS
+    // 2. Fallback to Gemini 3.8 Neural TTS (single default voice Kore)
     if (!ttsAi) {
       res.status(503).json({
         error: 'Neural TTS is not configured on the server yet.',
@@ -318,7 +304,6 @@ async function startServer() {
     }
 
     try {
-      const genderHint = VOICE_GENDER_HINT[voiceName] ?? 'female';
       const response = await ttsAi.models.generateContent({
         model: 'gemini-3.8-flash-lite-tts',
         contents: [
@@ -328,7 +313,7 @@ async function startServer() {
               {
                 text: cleanText,
                 speechMetadata: {
-                  style: `${style} Natural ${genderHint} voice.`,
+                  style,
                 },
               },
             ],
@@ -338,7 +323,7 @@ async function startServer() {
           responseModalities: ['AUDIO'],
           speechConfig: {
             voiceConfig: {
-              prebuiltVoiceConfig: {voiceName},
+              prebuiltVoiceConfig: {voiceName: 'Kore'},
             },
           },
         },

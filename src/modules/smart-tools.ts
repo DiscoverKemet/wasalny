@@ -1,4 +1,5 @@
 import type {ArabicDialect} from './dialect-voices';
+import type {KnownPerson} from './storage';
 
 export type SmartVisionMode = 'money' | 'medicine';
 
@@ -80,6 +81,123 @@ export async function analyzeWithServerVision(
       throw new Error(data.error ?? 'تعذر تحليل الصورة الآن.');
     }
     return data.text;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export function captureFaceDataUrl(videoElement: HTMLVideoElement): string {
+  if (videoElement.readyState < 2 || videoElement.videoWidth === 0) {
+    throw new Error('الكاميرا لسه بتفتح، جرب بعد ثانية.');
+  }
+
+  const maxDim = 420;
+  const scale = Math.min(1, maxDim / Math.max(videoElement.videoWidth, videoElement.videoHeight));
+  const width = Math.max(1, Math.round(videoElement.videoWidth * scale));
+  const height = Math.max(1, Math.round(videoElement.videoHeight * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('تعذر حفظ الصورة من الكاميرا.');
+  }
+
+  ctx.drawImage(videoElement, 0, 0, width, height);
+  return canvas.toDataURL('image/jpeg', 0.82);
+}
+
+export function resizeImageFileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxDim = 420;
+        const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+        const width = Math.max(1, Math.round((img.width || maxDim) * scale));
+        const height = Math.max(1, Math.round((img.height || maxDim) * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('تعذر تجهيز الصورة.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error('تعذر معالجة الصورة.'));
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('الملف مش صورة صالحة.'));
+    };
+    img.src = objectUrl;
+  });
+}
+
+export async function identifyFaceWithServer(
+  videoElement: HTMLVideoElement,
+  knownPeople: KnownPerson[],
+  dialect: ArabicDialect,
+): Promise<{text: string; matchedName: string | null}> {
+  if (knownPeople.length === 0) {
+    return {
+      text: 'لسه مفيش وجوه متسجلة. قول ده فلان لما يكون قدام الكاميرا، أو ضيف صورته من الإعدادات.',
+      matchedName: null,
+    };
+  }
+
+  const {imageBase64, mimeType} = captureVideoFrameBase64(videoElement);
+  const serializedPeople = knownPeople
+    .slice(0, 8)
+    .map((p) => {
+      const [header, b64] = p.photoDataUrl.split(',');
+      const mimeMatch = header?.match(/data:(image\/[^;]+)/);
+      return {
+        name: p.name,
+        imageBase64: b64 ?? '',
+        mimeType: mimeMatch?.[1] ?? 'image/jpeg',
+      };
+    })
+    .filter((p) => p.imageBase64.length > 0);
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 14000);
+
+  try {
+    const res = await fetch('/api/vision', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        imageBase64,
+        mimeType,
+        mode: 'face',
+        dialect,
+        knownPeople: serializedPeople,
+      }),
+      signal: controller.signal,
+    });
+
+    const data = (await res.json().catch(() => ({}))) as {
+      text?: string;
+      matchedName?: string | null;
+      error?: string;
+    };
+    if (!res.ok || !data.text) {
+      throw new Error(data.error ?? 'تعذر التعرف على الوجه الآن.');
+    }
+    return {
+      text: data.text,
+      matchedName: data.matchedName ?? null,
+    };
   } finally {
     window.clearTimeout(timer);
   }

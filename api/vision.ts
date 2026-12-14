@@ -1,4 +1,4 @@
-import {GoogleGenAI, ThinkingLevel} from '@google/genai';
+import {GoogleGenAI, ThinkingLevel, Type} from '@google/genai';
 
 interface VercelRequestLike {
   method?: string;
@@ -55,6 +55,7 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
     mimeType?: unknown;
     mode?: unknown;
     dialect?: unknown;
+    knownPeople?: unknown;
   };
 
   const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
@@ -67,9 +68,99 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
     typeof body.mimeType === 'string' && body.mimeType.startsWith('image/')
       ? body.mimeType
       : 'image/jpeg';
-  const mode = body.mode === 'medicine' ? 'medicine' : 'money';
+  const mode =
+    body.mode === 'medicine' ? 'medicine' : body.mode === 'face' ? 'face' : 'money';
   const dialect = typeof body.dialect === 'string' ? body.dialect : 'eg';
   const dialectRule = DIALECT_INSTRUCTIONS[dialect] ?? DIALECT_INSTRUCTIONS.eg;
+
+  if (mode === 'face') {
+    const rawPeople = Array.isArray(body.knownPeople) ? body.knownPeople : [];
+    const knownPeople = rawPeople
+      .filter(
+        (p): p is {name: string; imageBase64: string; mimeType?: string} =>
+          Boolean(p) &&
+          typeof p.name === 'string' &&
+          typeof p.imageBase64 === 'string' &&
+          p.name.trim().length > 0 &&
+          p.imageBase64.trim().length > 0,
+      )
+      .slice(0, 8);
+
+    if (knownPeople.length === 0) {
+      res.status(200).json({
+        text: 'لسه مفيش وجوه متسجلة. قول ده فلان لما يكون قدام الكاميرا، أو ضيف صورته من الإعدادات.',
+        matchedName: null,
+      });
+      return;
+    }
+
+    const parts: Array<
+      | {text: string}
+      | {inlineData: {mimeType: string; data: string}}
+    > = [];
+
+    for (const person of knownPeople) {
+      parts.push({text: `الصورة المرجعية للشخص المسجل باسم "${person.name}":`});
+      parts.push({
+        inlineData: {
+          mimeType:
+            typeof person.mimeType === 'string' && person.mimeType.startsWith('image/')
+              ? person.mimeType
+              : 'image/jpeg',
+          data: person.imageBase64,
+        },
+      });
+    }
+
+    parts.push({text: 'الصورة المباشرة من الكاميرا الآن:'});
+    parts.push({inlineData: {mimeType, data: imageBase64}});
+    parts.push({
+      text: 'قارن الوجه في الصورة المباشرة بالصور المرجعية. إذا تطابق مع أحد المسجلين بنسبة واضحة، ضع اسمه في matchedName واذكر في spokenText أنه أمام الكاميرا الآن. إذا لم يطابق أو لم يكن هناك وجه واضح، اجعل matchedName فارغاً (null) واكتب وصفاً مختصراً في spokenText.',
+    });
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {parts},
+        config: {
+          systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
+          thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              matchedName: {
+                type: Type.STRING,
+                nullable: true,
+                description: 'Exact saved name if matched, otherwise null.',
+              },
+              spokenText: {
+                type: Type.STRING,
+                description: 'Short natural Arabic spoken sentence for the blind user.',
+              },
+            },
+            required: ['spokenText'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        matchedName?: string | null;
+        spokenText?: string;
+      };
+
+      res.status(200).json({
+        text: (parsed.spokenText ?? 'في شخص قدامك لكن مش واضح إنه من القائمة المسجلة.').replace(/[*#_`]/g, '').trim(),
+        matchedName: parsed.matchedName || null,
+      });
+      return;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Face recognition failed.';
+      res.status(502).json({error: message});
+      return;
+    }
+  }
+
   const taskPrompt = MODE_PROMPTS[mode];
 
   try {

@@ -20,6 +20,8 @@ export type VoiceCommandType =
   | 'sms_contact'
   | 'whatsapp_contact'
   | 'save_contact'
+  | 'save_face'
+  | 'recognize_face'
   | 'change_name'
   | 'change_dialect'
   | 'change_voice'
@@ -162,14 +164,22 @@ class VoiceEngine {
 
   private activeDialect: ArabicDialect = 'eg';
   private activeVoiceName: VoicePersonaId = 'Kore';
+  private customSosPhrase = 'نجدة';
   private activeAudio: HTMLAudioElement | null = null;
   private activeAbortController: AbortController | null = null;
   private speechToken = 0;
   private audioCache = new Map<string, string>();
 
-  public setVoiceConfig(dialect: ArabicDialect, voiceName: VoicePersonaId): void {
+  public setVoiceConfig(
+    dialect: ArabicDialect,
+    voiceName: VoicePersonaId,
+    customSosPhrase?: string,
+  ): void {
     this.activeDialect = dialect;
     this.activeVoiceName = voiceName;
+    if (typeof customSosPhrase === 'string') {
+      this.customSosPhrase = sanitizeText(customSosPhrase, 40) || 'نجدة';
+    }
     this.cachedArabicVoice = null;
   }
 
@@ -481,6 +491,12 @@ class VoiceEngine {
       return {type: 'unknown', rawTranscript: clean};
     }
 
+    // 0. Custom Emergency SOS Phrase configured in Settings (checked first for safety)
+    const customSosNorm = normalizeArabicForMatch(this.customSosPhrase);
+    if (customSosNorm.length >= 2 && norm.includes(customSosNorm)) {
+      return {type: 'emergency_sos', rawTranscript: clean};
+    }
+
     // 1. Emergency stop / silence
     if (
       ['اوقف', 'توقف', 'قف', 'اسكت', 'ايقاف', 'خلاص', 'بس', 'اقفل الكاميرا', 'stop'].some((k) =>
@@ -610,13 +626,95 @@ class VoiceEngine {
       return {type: 'preload_offline', rawTranscript: clean};
     }
 
-    // 11b. Emergency SOS ("نجدة", "طوارئ", "ابعت مكاني", "أنا تايه")
+    // 11b. Emergency SOS (default triggers; custom trigger already checked above)
     if (
       ['نجده', 'طوارئ', 'ابعت مكاني', 'ابعث مكاني', 'مكاني فين', 'انا تايه', 'sos', 'اس او اس'].some(
         (k) => norm.includes(k),
       )
     ) {
       return {type: 'emergency_sos', rawTranscript: clean};
+    }
+
+    // 11b2. Recognize Face ("مين قدامي", "مين ده", "مين دي") — MUST precede save_face
+    if (
+      [
+        'مين قدامي',
+        'مين ده',
+        'مين دي',
+        'مين اللي قدامي',
+        'مين معاي',
+        'ده مين',
+        'دي مين',
+        'تعرف علي الوش',
+        'تعرف علي الوجه',
+      ].some((k) => norm.includes(k))
+    ) {
+      return {type: 'recognize_face', rawTranscript: clean};
+    }
+
+    // 11b3. Save Face by voice ("ده أحمد", "دي أمي", "احفظ وش محمد")
+    const invalidFaceNames = new Set([
+      'ايه',
+      'مين',
+      'فين',
+      'كذا',
+      'ده',
+      'دي',
+      'لا',
+      'نعم',
+      'حاضر',
+      'طيب',
+      'الفلوس',
+      'الدواء',
+      'الدوا',
+      'اللون',
+      'النور',
+      'الوقت',
+      'الساعه',
+      'الصوره',
+      'الكاميرا',
+      'مش',
+      'مفيش',
+    ]);
+    const extractFaceCandidate = (rawName: string): string | undefined => {
+      const cleaned = sanitizeText(
+        rawName.replace(/^(اسمه|اسمها)\s+/i, '').trim(),
+        36,
+      );
+      if (!cleaned || cleaned.length < 2) return undefined;
+      const tokens = cleaned.split(' ').filter(Boolean).slice(0, 2);
+      const firstNorm = normalizeArabicForMatch(tokens[0] ?? '');
+      if (!firstNorm || invalidFaceNames.has(firstNorm)) return undefined;
+      const joined = tokens.join(' ');
+      return joined.length >= 2 ? joined : undefined;
+    };
+
+    const explicitFacePrefixes = [
+      'احفظ وش ',
+      'احفظ وجه ',
+      'سجل وش ',
+      'سجل وجه ',
+      'ده اسمه ',
+      'دي اسمها ',
+    ];
+    for (const prefix of explicitFacePrefixes) {
+      const idx = norm.indexOf(prefix);
+      if (idx !== -1) {
+        const candidate = extractFaceCandidate(norm.slice(idx + prefix.length));
+        if (candidate) {
+          return {type: 'save_face', targetQuery: candidate, rawTranscript: clean};
+        }
+      }
+    }
+
+    const demoPrefixes = ['ده ', 'دي ', 'هذا ', 'هذه '];
+    for (const prefix of demoPrefixes) {
+      if (norm.startsWith(prefix)) {
+        const candidate = extractFaceCandidate(norm.slice(prefix.length));
+        if (candidate) {
+          return {type: 'save_face', targetQuery: candidate, rawTranscript: clean};
+        }
+      }
     }
 
     // 11c. Identify Money / Banknotes ("كام دي", "فلوس", "العملة", "كام جنيه")

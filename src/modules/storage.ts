@@ -11,6 +11,13 @@ export interface TrustedContact {
   phone: string;
 }
 
+export interface KnownPerson {
+  id: string;
+  name: string;
+  photoDataUrl: string;
+  createdAt: number;
+}
+
 export interface UserSettings {
   userName: string;
   speechRate: number;
@@ -23,6 +30,9 @@ export interface UserSettings {
   dialect: ArabicDialect;
   voiceName: VoicePersonaId;
   contacts: TrustedContact[];
+  sosTriggerPhrase: string;
+  sosNumbers: string[];
+  knownPeople: KnownPerson[];
 }
 
 const STORAGE_KEY = 'waslni_user_settings_v2';
@@ -42,6 +52,9 @@ const DEFAULT_SETTINGS: UserSettings = {
   dialect: 'eg',
   voiceName: 'Kore',
   contacts: [],
+  sosTriggerPhrase: 'نجدة',
+  sosNumbers: [],
+  knownPeople: [],
 };
 
 /**
@@ -125,12 +138,48 @@ export function findMatchingContact(
   return null;
 }
 
+function sanitizeKnownPeople(input: unknown): KnownPerson[] {
+  if (!Array.isArray(input)) return [];
+  return input
+    .filter(
+      (p) =>
+        p &&
+        typeof p.name === 'string' &&
+        typeof p.photoDataUrl === 'string' &&
+        p.photoDataUrl.startsWith('data:image/'),
+    )
+    .slice(0, 12)
+    .map((p) => ({
+      id: sanitizeText(typeof p.id === 'string' ? p.id : String(Math.random()), 32),
+      name: sanitizeText(p.name, 40),
+      photoDataUrl: p.photoDataUrl.slice(0, 450_000),
+      createdAt: typeof p.createdAt === 'number' ? p.createdAt : Date.now(),
+    }))
+    .filter((p) => p.name.length > 0);
+}
+
+function sanitizeSosNumbers(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of input) {
+    if (typeof raw !== 'string') continue;
+    const clean = sanitizePhone(raw);
+    if (clean.length >= 3 && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 export function loadSettings(): UserSettings {
   try {
     const raw =
       window.localStorage.getItem(STORAGE_KEY) ??
       window.localStorage.getItem('waslni_user_settings_v1');
-    if (!raw) return {...DEFAULT_SETTINGS, contacts: []};
+    if (!raw) return {...DEFAULT_SETTINGS, contacts: [], sosNumbers: [], knownPeople: []};
     const parsed = JSON.parse(raw) as Partial<UserSettings>;
     const rate =
       typeof parsed.speechRate === 'number'
@@ -163,6 +212,10 @@ export function loadSettings(): UserSettings {
           .filter((c) => c.name.length > 0 && c.phone.length >= 3)
       : [];
 
+    const sosTriggerPhrase = sanitizeText(parsed.sosTriggerPhrase ?? '', 40) || 'نجدة';
+    const sosNumbers = sanitizeSosNumbers(parsed.sosNumbers);
+    const knownPeople = sanitizeKnownPeople(parsed.knownPeople);
+
     return {
       userName: sanitizeText(parsed.userName ?? '', 40),
       speechRate: rate,
@@ -177,9 +230,12 @@ export function loadSettings(): UserSettings {
       dialect,
       voiceName,
       contacts,
+      sosTriggerPhrase,
+      sosNumbers,
+      knownPeople,
     };
   } catch {
-    return {...DEFAULT_SETTINGS, contacts: []};
+    return {...DEFAULT_SETTINGS, contacts: [], sosNumbers: [], knownPeople: []};
   }
 }
 
@@ -209,6 +265,9 @@ export function saveSettings(settings: UserSettings): UserSettings {
         phone: sanitizePhone(c.phone),
       }))
       .filter((c) => c.name.length > 0 && c.phone.length >= 3),
+    sosTriggerPhrase: sanitizeText(settings.sosTriggerPhrase, 40) || 'نجدة',
+    sosNumbers: sanitizeSosNumbers(settings.sosNumbers),
+    knownPeople: sanitizeKnownPeople(settings.knownPeople),
   };
 
   try {
