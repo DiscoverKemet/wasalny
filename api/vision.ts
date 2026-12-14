@@ -80,6 +80,72 @@ async function generateVisionWithFallback(
   throw lastError;
 }
 
+async function callOpenAiChat(
+  apiKey: string,
+  params: {
+    systemInstruction: string;
+    messages: Array<{
+      role: 'user' | 'assistant';
+      text: string;
+      imageDataUrl?: string;
+    }>;
+    jsonSchema?: boolean;
+  },
+): Promise<string | null> {
+  const models = ['gpt-4o-mini', 'gpt-4o'] as const;
+  const openAiMessages: Array<{
+    role: 'system' | 'user' | 'assistant';
+    content:
+      | string
+      | Array<{type: 'text'; text: string} | {type: 'image_url'; image_url: {url: string}}>;
+  }> = [{role: 'system', content: params.systemInstruction}];
+
+  for (const m of params.messages) {
+    if (m.role === 'user' && m.imageDataUrl) {
+      openAiMessages.push({
+        role: 'user',
+        content: [
+          {type: 'image_url', image_url: {url: m.imageDataUrl}},
+          {type: 'text', text: m.text},
+        ],
+      });
+    } else {
+      openAiMessages.push({role: m.role, content: m.text});
+    }
+  }
+
+  for (const model of models) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 16000);
+    try {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          messages: openAiMessages,
+          ...(params.jsonSchema ? {response_format: {type: 'json_object'}} : {}),
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) continue;
+      const data = (await res.json()) as {
+        choices?: Array<{message?: {content?: string}}>;
+      };
+      const text = data.choices?.[0]?.message?.content?.trim();
+      if (text) return text;
+    } catch {
+      // retry next model or fall back cleanly
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
 export default async function handler(req: VercelRequestLike, res: VercelResponseLike) {
   if (req.method !== 'POST') {
     res.status(405).json({error: 'Method not allowed'});
@@ -87,8 +153,9 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
   }
 
   const ai = getGeminiVisionClient();
-  if (!ai) {
-    res.status(503).json({error: 'Gemini API key is not configured on the server.'});
+  const openAiKey = process.env.OPENAI_API_KEY;
+  if (!ai && !openAiKey) {
+    res.status(503).json({error: 'Vision AI service is not configured yet.'});
     return;
   }
 
@@ -181,32 +248,70 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
     });
 
     try {
-      const response = await generateVisionWithFallback(ai, {
-        contents: {parts},
-        systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            matchedName: {
-              type: Type.STRING,
-              nullable: true,
-              description: 'Exact saved name if matched, otherwise null.',
-            },
-            isPhotoOrScreen: {
-              type: Type.BOOLEAN,
-              description: 'True if the face shown is a printed photo, poster, or displayed on a screen rather than a real person.',
-            },
-            spokenText: {
-              type: Type.STRING,
-              description: 'Short natural Arabic spoken sentence explicitly noting whether it is a real person or a photo/screen.',
-            },
-          },
-          required: ['spokenText', 'isPhotoOrScreen'],
-        },
-      });
+      let rawJsonText = '';
+      if (openAiKey) {
+        const openAiPartsPrompt = knownPeople
+          .map((p, idx) => `الصورة المرجعية رقم ${idx + 1} تخص "${p.name}".`)
+          .join(' ');
+        const sys = `${dialectRule} أجب بكائن JSON فقط يحتوي على الحقول: matchedName (string أو null)، و isPhotoOrScreen (boolean)، و spokenText (string بالعربية الطبيعية بدون علامات نجمة).`;
+        const firstRefUrl = `data:${
+          typeof knownPeople[0].mimeType === 'string' && knownPeople[0].mimeType.startsWith('image/')
+            ? knownPeople[0].mimeType
+            : 'image/jpeg'
+        };base64,${knownPeople[0].imageBase64}`;
+        const openAiReply =
+          knownPeople.length === 1
+            ? await callOpenAiChat(openAiKey, {
+                systemInstruction: sys,
+                jsonSchema: true,
+                messages: [
+                  {
+                    role: 'user',
+                    text: `${openAiPartsPrompt} قارن الصورة المرجعية مع صورة الكاميرا المباشرة: هل هي صورة مطبوعة/شاشة أم شخص حقيقي، وهل يطابق الاسم؟`,
+                    imageDataUrl: `data:${mimeType};base64,${imageBase64}`,
+                  },
+                  {
+                    role: 'user',
+                    text: 'الصورة المرجعية للشخص المسجل:',
+                    imageDataUrl: firstRefUrl,
+                  },
+                ],
+              })
+            : null;
+        if (openAiReply) {
+          rawJsonText = openAiReply;
+        }
+      }
 
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+      if (!rawJsonText && ai) {
+        const response = await generateVisionWithFallback(ai, {
+          contents: {parts},
+          systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              matchedName: {
+                type: Type.STRING,
+                nullable: true,
+                description: 'Exact saved name if matched, otherwise null.',
+              },
+              isPhotoOrScreen: {
+                type: Type.BOOLEAN,
+                description: 'True if the face shown is a printed photo, poster, or displayed on a screen rather than a real person.',
+              },
+              spokenText: {
+                type: Type.STRING,
+                description: 'Short natural Arabic spoken sentence explicitly noting whether it is a real person or a photo/screen.',
+              },
+            },
+            required: ['spokenText', 'isPhotoOrScreen'],
+          },
+        });
+        rawJsonText = (response.text ?? '{}').trim();
+      }
+
+      const parsed = JSON.parse(rawJsonText || '{}') as {
         matchedName?: string | null;
         isPhotoOrScreen?: boolean;
         spokenText?: string;
@@ -228,24 +333,43 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
   const taskPrompt = MODE_PROMPTS[mode];
 
   try {
-    const response = await generateVisionWithFallback(ai, {
-      contents: {
-        parts: [
+    let text = '';
+    if (openAiKey) {
+      const openAiText = await callOpenAiChat(openAiKey, {
+        systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
+        messages: [
           {
-            inlineData: {
-              mimeType,
-              data: imageBase64,
-            },
-          },
-          {
+            role: 'user',
             text: taskPrompt,
+            imageDataUrl: `data:${mimeType};base64,${imageBase64}`,
           },
         ],
-      },
-      systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
-    });
+      });
+      if (openAiText) {
+        text = openAiText.replace(/[*#_`]/g, '').trim();
+      }
+    }
 
-    const text = response.text?.replace(/[*#_`]/g, '').trim() ?? '';
+    if (!text && ai) {
+      const response = await generateVisionWithFallback(ai, {
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType,
+                data: imageBase64,
+              },
+            },
+            {
+              text: taskPrompt,
+            },
+          ],
+        },
+        systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
+      });
+      text = response.text?.replace(/[*#_`]/g, '').trim() ?? '';
+    }
+
     if (!text) {
       res.status(502).json({error: 'No description returned from vision model.'});
       return;

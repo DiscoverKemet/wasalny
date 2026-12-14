@@ -25,10 +25,12 @@ interface ChatViewProps {
   messages: ChatUiMessage[];
   isSending: boolean;
   attachCamera: boolean;
+  voiceChatActive: boolean;
   isListeningMic: boolean;
   speechRate: number;
   vibrationEnabled: boolean;
   onToggleAttachCamera: () => void;
+  onToggleVoiceChat: () => void;
   onSendMessage: (text: string) => void;
   onVoicePrompt: () => void;
   onClearChat: () => void;
@@ -37,19 +39,21 @@ interface ChatViewProps {
 
 const STARTER_PROMPTS = [
   'اللي قدامي ده صورة ولا حاجة حقيقية؟',
-  'اوصفلي المكان أو الشيء اللي قدامي بالتفصيل',
-  'اشرحلي أو ترجملي الكلام اللي قدام الكاميرا',
-  'عايز أسألك سؤال عام وندردش سوا',
+  'اقرأ وترجم كل اللي مكتوب قدامي',
+  'اشرحلي أي موضوع أو ساعدني في فكرة',
+  'بص بالكاميرا وقولي إيه اللي حواليا',
 ];
 
 export const ChatView: React.FC<ChatViewProps> = ({
   messages,
   isSending,
   attachCamera,
+  voiceChatActive,
   isListeningMic,
   speechRate,
   vibrationEnabled,
   onToggleAttachCamera,
+  onToggleVoiceChat,
   onSendMessage,
   onVoicePrompt,
   onClearChat,
@@ -87,7 +91,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <span>الرجوع للكاميرا</span>
         </button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(35, vibrationEnabled);
+              onToggleVoiceChat();
+            }}
+            aria-pressed={voiceChatActive}
+            className={`interactive-control min-h-[44px] px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+              voiceChatActive
+                ? 'bg-[#FF5A1F] border-[#FF5A1F] text-white'
+                : 'bg-white dark:bg-[#1E293B] border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] hover:border-[#FF5A1F]'
+            }`}
+          >
+            <Mic className="w-4 h-4 shrink-0" strokeWidth={1.9} aria-hidden="true" />
+            <span className="whitespace-nowrap">
+              {voiceChatActive ? 'إيقاف المحادثة الصوتية' : 'محادثة صوتية حرة'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => {

@@ -179,6 +179,129 @@ const ttsAi = geminiKey
     })
   : null;
 
+async function callOpenAiChat(
+  apiKey: string,
+  params: {
+    systemInstruction: string;
+    messages: Array<{
+      role: 'user' | 'assistant';
+      text: string;
+      imageDataUrl?: string;
+    }>;
+    jsonSchema?: boolean;
+  },
+): Promise<string | null> {
+  const models = ['gpt-4o-mini', 'gpt-4o'] as const;
+  const openAiMessages: Array<{
+    role: 'system' | 'user' | 'assistant';
+    content:
+      | string
+      | Array<{type: 'text'; text: string} | {type: 'image_url'; image_url: {url: string}}>;
+  }> = [{role: 'system', content: params.systemInstruction}];
+
+  for (const m of params.messages) {
+    if (m.role === 'user' && m.imageDataUrl) {
+      openAiMessages.push({
+        role: 'user',
+        content: [
+          {type: 'image_url', image_url: {url: m.imageDataUrl}},
+          {type: 'text', text: m.text},
+        ],
+      });
+    } else {
+      openAiMessages.push({role: m.role, content: m.text});
+    }
+  }
+
+  for (const model of models) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 16000);
+    try {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          messages: openAiMessages,
+          ...(params.jsonSchema ? {response_format: {type: 'json_object'}} : {}),
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) continue;
+      const data = (await res.json()) as {
+        choices?: Array<{message?: {content?: string}}>;
+      };
+      const text = data.choices?.[0]?.message?.content?.trim();
+      if (text) return text;
+    } catch {
+      // retry next model or fall back cleanly
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+async function synthesizeWithOpenAiTts(
+  apiKey: string,
+  text: string,
+  voiceName: string,
+  instructions: string,
+): Promise<{audioBase64: string; mimeType: string; provider: 'openai'; model: string} | null> {
+  const voiceMap: Record<string, string> = {
+    Zephyr: 'coral',
+    Kore: 'nova',
+    Charon: 'onyx',
+    Puck: 'echo',
+    Fenrir: 'ash',
+  };
+  const openAiVoice = voiceMap[voiceName] ?? 'coral';
+  const models = ['gpt-4o-mini-tts', 'tts-1'] as const;
+
+  for (const model of models) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+    try {
+      const payload: Record<string, unknown> = {
+        model,
+        input: text,
+        voice: openAiVoice,
+        response_format: 'mp3',
+      };
+      if (model === 'gpt-4o-mini-tts') {
+        payload.instructions = instructions;
+      }
+      const res = await fetch('https://api.openai.com/v1/audio/speech', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      if (!res.ok) continue;
+      const buf = await res.arrayBuffer();
+      if (buf && buf.byteLength > 0) {
+        return {
+          audioBase64: Buffer.from(buf).toString('base64'),
+          mimeType: 'audio/mpeg',
+          provider: 'openai',
+          model,
+        };
+      }
+    } catch {
+      // try fallback
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
 const VISION_DIALECT_INSTRUCTIONS: Record<string, string> = {
   eg: 'تحدث بالعامية المصرية الطبيعية والواضحة جدًا، في جملة أو جملتين قصيرتين مناسبتين للنطق الصوتي لمستخدم كفيف.',
   sa: 'تحدث باللهجة الخليجية السعودية الواضحة والمهذبة، في جملة أو جملتين قصيرتين مناسبتين للنطق الصوتي لمستخدم كفيف.',
@@ -216,6 +339,7 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
+      openaiConfigured: Boolean(process.env.OPENAI_API_KEY),
       fishAudioConfigured: Boolean(process.env.FISH_AUDIO_API_KEY),
       geminiTtsConfigured: Boolean(ttsAi),
       geminiVisionConfigured: Boolean(visionAi),
@@ -223,8 +347,9 @@ async function startServer() {
   });
 
   app.post('/api/vision', async (req, res) => {
-    if (!visionAi) {
-      res.status(503).json({error: 'Gemini vision service is not configured yet.'});
+    const openAiKey = process.env.OPENAI_API_KEY;
+    if (!visionAi && !openAiKey) {
+      res.status(503).json({error: 'Vision AI service is not configured yet.'});
       return;
     }
 
@@ -317,34 +442,72 @@ async function startServer() {
       });
 
       try {
-        const response = await generateMultimodalWithFallback(visionAi, {
-          contents: {parts},
-          systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              matchedName: {
-                type: Type.STRING,
-                nullable: true,
-                description: 'Exact saved name if matched, otherwise null.',
-              },
-              isPhotoOrScreen: {
-                type: Type.BOOLEAN,
-                description:
-                  'True if the face shown is a printed photo, poster, or displayed on a screen rather than a real person.',
-              },
-              spokenText: {
-                type: Type.STRING,
-                description:
-                  'Short natural Arabic spoken sentence explicitly noting whether it is a real person or a photo/screen.',
-              },
-            },
-            required: ['spokenText', 'isPhotoOrScreen'],
-          },
-        });
+        let rawJsonText = '';
+        if (openAiKey) {
+          const openAiPartsPrompt = knownPeople
+            .map((p, idx) => `الصورة المرجعية رقم ${idx + 1} تخص "${p.name}".`)
+            .join(' ');
+          const sys = `${dialectRule} أجب بكائن JSON فقط يحتوي على الحقول: matchedName (string أو null)، و isPhotoOrScreen (boolean)، و spokenText (string بالعربية الطبيعية بدون علامات نجمة).`;
+          const firstRefUrl = `data:${
+            typeof knownPeople[0].mimeType === 'string' && knownPeople[0].mimeType.startsWith('image/')
+              ? knownPeople[0].mimeType
+              : 'image/jpeg'
+          };base64,${knownPeople[0].imageBase64}`;
+          const openAiReply =
+            knownPeople.length === 1
+              ? await callOpenAiChat(openAiKey, {
+                  systemInstruction: sys,
+                  jsonSchema: true,
+                  messages: [
+                    {
+                      role: 'user',
+                      text: `${openAiPartsPrompt} قارن الصورة المرجعية مع صورة الكاميرا المباشرة: هل هي صورة مطبوعة/شاشة أم شخص حقيقي، وهل يطابق الاسم؟`,
+                      imageDataUrl: `data:${mimeType};base64,${imageBase64}`,
+                    },
+                    {
+                      role: 'user',
+                      text: 'الصورة المرجعية للشخص المسجل:',
+                      imageDataUrl: firstRefUrl,
+                    },
+                  ],
+                })
+              : null;
+          if (openAiReply) {
+            rawJsonText = openAiReply;
+          }
+        }
 
-        const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        if (!rawJsonText && visionAi) {
+          const response = await generateMultimodalWithFallback(visionAi, {
+            contents: {parts},
+            systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                matchedName: {
+                  type: Type.STRING,
+                  nullable: true,
+                  description: 'Exact saved name if matched, otherwise null.',
+                },
+                isPhotoOrScreen: {
+                  type: Type.BOOLEAN,
+                  description:
+                    'True if the face shown is a printed photo, poster, or displayed on a screen rather than a real person.',
+                },
+                spokenText: {
+                  type: Type.STRING,
+                  description:
+                    'Short natural Arabic spoken sentence explicitly noting whether it is a real person or a photo/screen.',
+                },
+              },
+              required: ['spokenText', 'isPhotoOrScreen'],
+            },
+          });
+          rawJsonText = (response.text ?? '{}').trim();
+        }
+
+        const parsed = JSON.parse(rawJsonText || '{}') as {
           matchedName?: string | null;
           isPhotoOrScreen?: boolean;
           spokenText?: string;
@@ -368,24 +531,43 @@ async function startServer() {
     const taskPrompt = VISION_MODE_PROMPTS[mode];
 
     try {
-      const response = await generateMultimodalWithFallback(visionAi, {
-        contents: {
-          parts: [
+      let text = '';
+      if (openAiKey) {
+        const openAiText = await callOpenAiChat(openAiKey, {
+          systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
+          messages: [
             {
-              inlineData: {
-                mimeType,
-                data: imageBase64,
-              },
-            },
-            {
+              role: 'user',
               text: taskPrompt,
+              imageDataUrl: `data:${mimeType};base64,${imageBase64}`,
             },
           ],
-        },
-        systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
-      });
+        });
+        if (openAiText) {
+          text = openAiText.replace(/[*#_`]/g, '').trim();
+        }
+      }
 
-      const text = response.text?.replace(/[*#_`]/g, '').trim() ?? '';
+      if (!text && visionAi) {
+        const response = await generateMultimodalWithFallback(visionAi, {
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType,
+                  data: imageBase64,
+                },
+              },
+              {
+                text: taskPrompt,
+              },
+            ],
+          },
+          systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
+        });
+        text = response.text?.replace(/[*#_`]/g, '').trim() ?? '';
+      }
+
       if (!text) {
         res.status(502).json({error: 'No vision response returned.'});
         return;
@@ -399,8 +581,9 @@ async function startServer() {
   });
 
   app.post('/api/chat', async (req, res) => {
-    if (!visionAi) {
-      res.status(503).json({error: 'Gemini chat service is not configured yet.'});
+    const openAiKey = process.env.OPENAI_API_KEY;
+    if (!visionAi && !openAiKey) {
+      res.status(503).json({error: 'AI chat service is not configured yet.'});
       return;
     }
 
@@ -462,12 +645,36 @@ async function startServer() {
     });
 
     try {
-      const response = await generateMultimodalWithFallback(visionAi, {
-        contents,
-        systemInstruction,
-      });
+      let reply = '';
 
-      const reply = response.text?.replace(/[*#_`]/g, '').trim() ?? '';
+      if (openAiKey) {
+        const openAiMessages = messages.map((msg, idx) => {
+          const isLastUser = idx === messages.length - 1 && msg.role === 'user';
+          return {
+            role: msg.role,
+            text: msg.text.trim().slice(0, 2000),
+            ...(isLastUser && imageBase64 && imageBase64.length <= 4_000_000
+              ? {imageDataUrl: `data:${mimeType};base64,${imageBase64}`}
+              : {}),
+          };
+        });
+        const openAiReply = await callOpenAiChat(openAiKey, {
+          systemInstruction,
+          messages: openAiMessages,
+        });
+        if (openAiReply) {
+          reply = openAiReply.replace(/[*#_`]/g, '').trim();
+        }
+      }
+
+      if (!reply && visionAi) {
+        const response = await generateMultimodalWithFallback(visionAi, {
+          contents,
+          systemInstruction,
+        });
+        reply = response.text?.replace(/[*#_`]/g, '').trim() ?? '';
+      }
+
       if (!reply) {
         res.status(502).json({error: 'No chat response returned.'});
         return;
@@ -511,6 +718,7 @@ async function startServer() {
         : 'Zephyr';
 
     const fishKey = process.env.FISH_AUDIO_API_KEY;
+    const openAiKey = process.env.OPENAI_API_KEY;
     const preferGemini = body?.preferGemini === true;
 
     // 1. Primary path (unless caller explicitly prefers Gemini first): Fish Audio
@@ -522,11 +730,20 @@ async function startServer() {
           return;
         }
       } catch {
-        // Fall through cleanly to Gemini Neural TTS
+        // Fall through cleanly to OpenAI / Gemini Neural TTS
       }
     }
 
-    // 2. Gemini 3.8 Neural TTS (flagship flash-tts first, then flash-lite-tts)
+    // 2. OpenAI ChatGPT Neural TTS (gpt-4o-mini-tts / tts-1) when configured
+    if (openAiKey && !preferGemini) {
+      const openAiTts = await synthesizeWithOpenAiTts(openAiKey, cleanText, requestedVoice, style);
+      if (openAiTts) {
+        res.json(openAiTts);
+        return;
+      }
+    }
+
+    // 3. Gemini 3.8 Neural TTS (flagship flash-tts first, then flash-lite-tts)
     let lastError = 'Neural TTS is not configured on the server yet.';
     if (ttsAi) {
       const geminiModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
@@ -572,7 +789,15 @@ async function startServer() {
       }
     }
 
-    // 3. If preferGemini failed or hit free-tier quota, fall back cleanly to Fish Audio
+    // 4. Fallback to OpenAI TTS or Fish Audio if preferred Gemini path hit quota
+    if (openAiKey && preferGemini) {
+      const openAiTts = await synthesizeWithOpenAiTts(openAiKey, cleanText, requestedVoice, style);
+      if (openAiTts) {
+        res.json(openAiTts);
+        return;
+      }
+    }
+
     if (fishKey && preferGemini) {
       try {
         const fishResult = await synthesizeWithFishAudio(fishKey, cleanText);
@@ -585,7 +810,7 @@ async function startServer() {
       }
     }
 
-    res.status(ttsAi ? 502 : 503).json({error: lastError});
+    res.status(ttsAi || openAiKey ? 502 : 503).json({error: lastError});
   });
 
   if (!isProd) {

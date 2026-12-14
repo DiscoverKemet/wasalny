@@ -124,6 +124,7 @@ export default function App() {
   const [chatMessages, setChatMessages] = useState<ChatUiMessage[]>([]);
   const [isChatSending, setIsChatSending] = useState(false);
   const [chatAttachCamera, setChatAttachCamera] = useState(true);
+  const [isVoiceChatLoop, setIsVoiceChatLoop] = useState(false);
 
   const isOnline = useOnlineStatus();
 
@@ -142,6 +143,9 @@ export default function App() {
   const lastAnnouncedFaceRef = useRef<{name: string; at: number}>({name: '', at: 0});
   const chatMessagesRef = useRef<ChatUiMessage[]>([]);
   const chatAttachCameraRef = useRef(true);
+  const activePageRef = useRef<AppPage>('camera');
+  const voiceChatLoopRef = useRef(false);
+  const handleVoiceAssistantOnceRef = useRef<() => void>(() => {});
   const commandHandlerRef = useRef<(cmd: ParsedVoiceCommand) => void>(() => {});
 
   useEffect(() => {
@@ -151,6 +155,18 @@ export default function App() {
   useEffect(() => {
     chatAttachCameraRef.current = chatAttachCamera;
   }, [chatAttachCamera]);
+
+  useEffect(() => {
+    activePageRef.current = activePage;
+    if (activePage !== 'chat' && voiceChatLoopRef.current) {
+      voiceChatLoopRef.current = false;
+      setIsVoiceChatLoop(false);
+    }
+  }, [activePage]);
+
+  useEffect(() => {
+    voiceChatLoopRef.current = isVoiceChatLoop;
+  }, [isVoiceChatLoop]);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -265,12 +281,14 @@ export default function App() {
       const copy = getDialectCopy(settingsRef.current.dialect);
       isLiveRef.current = false;
       isTorchRef.current = false;
+      voiceChatLoopRef.current = false;
       setIsLiveVision(false);
       setIsTorchOn(false);
       setIsListeningMic(false);
       setIsReadingOCR(false);
       setIsLoadingModel(false);
       setHasCloseObstacle(false);
+      setIsVoiceChatLoop(false);
 
       if (loopTimerRef.current !== null) {
         window.clearTimeout(loopTimerRef.current);
@@ -968,7 +986,7 @@ export default function App() {
           } else if (options?.forceCamera || isVisualQuestionTranscript(cleanText)) {
             const camOk = await ensureCameraRunning();
             if (camOk && videoRef.current) {
-              await new Promise((r) => setTimeout(r, 240));
+              await new Promise((r) => setTimeout(r, 650));
               cameraEl = videoRef.current;
             }
           }
@@ -993,7 +1011,22 @@ export default function App() {
         setCaptionText(reply);
         triggerHaptic([35, 30], settingsRef.current.vibrationEnabled);
         if (options?.speakReply !== false) {
-          voiceEngine.speak(reply, {rate: settingsRef.current.speechRate});
+          voiceEngine.speak(reply, {
+            rate: settingsRef.current.speechRate,
+            onEnd: () => {
+              if (
+                voiceChatLoopRef.current &&
+                activePageRef.current === 'chat' &&
+                !voiceEngine.isContinuousActive()
+              ) {
+                window.setTimeout(() => {
+                  if (voiceChatLoopRef.current && activePageRef.current === 'chat') {
+                    handleVoiceAssistantOnceRef.current();
+                  }
+                }, 260);
+              }
+            },
+          });
         }
       } catch {
         const errReply = 'معرفتش أوصل للرد دلوقتي، جرب تسألني تاني بعد لحظة.';
@@ -1017,6 +1050,29 @@ export default function App() {
   const executeVoiceCommand = useCallback(
     (cmd: ParsedVoiceCommand) => {
       const copy = getDialectCopy(settingsRef.current.dialect);
+      const chatSafeTypes = new Set<ParsedVoiceCommand['type']>([
+        'stop',
+        'close_modal',
+        'open_settings',
+        'change_dialect',
+        'change_voice',
+        'speed_up',
+        'speed_down',
+        'emergency_sos',
+      ]);
+      if (
+        activePageRef.current === 'chat' &&
+        !chatSafeTypes.has(cmd.type) &&
+        cmd.rawTranscript.trim()
+      ) {
+        void handleSendChatMessage(cmd.rawTranscript, {
+          speakReply: true,
+          forceCamera:
+            chatAttachCameraRef.current && isVisualQuestionTranscript(cmd.rawTranscript),
+        });
+        return;
+      }
+
       switch (cmd.type) {
         case 'stop':
           stopAllActivity(true);
@@ -1305,6 +1361,23 @@ export default function App() {
       },
     });
   }, []);
+
+  useEffect(() => {
+    handleVoiceAssistantOnceRef.current = handleVoiceAssistantOnce;
+  }, [handleVoiceAssistantOnce]);
+
+  const handleToggleVoiceChatLoop = useCallback(() => {
+    const next = !voiceChatLoopRef.current;
+    voiceChatLoopRef.current = next;
+    setIsVoiceChatLoop(next);
+    if (!next) {
+      voiceEngine.stopSpeaking();
+      voiceEngine.stopListening();
+      setIsListeningMic(false);
+      return;
+    }
+    handleVoiceAssistantOnce();
+  }, [handleVoiceAssistantOnce]);
 
   const handlePrimaryAction = useCallback(() => {
     if (activeMode === 'live') {
@@ -2319,10 +2392,12 @@ export default function App() {
             messages={chatMessages}
             isSending={isChatSending}
             attachCamera={chatAttachCamera}
+            voiceChatActive={isVoiceChatLoop}
             isListeningMic={isListeningMic}
             speechRate={settings.speechRate}
             vibrationEnabled={settings.vibrationEnabled}
             onToggleAttachCamera={() => setChatAttachCamera((prev) => !prev)}
+            onToggleVoiceChat={handleToggleVoiceChatLoop}
             onSendMessage={(text) => void handleSendChatMessage(text, {speakReply: true})}
             onVoicePrompt={handleVoiceAssistantOnce}
             onClearChat={() => {

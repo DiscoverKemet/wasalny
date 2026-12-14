@@ -31,6 +31,70 @@ function getGeminiChatClient(): GoogleGenAI | null {
   });
 }
 
+async function callOpenAiChat(
+  apiKey: string,
+  params: {
+    systemInstruction: string;
+    messages: Array<{
+      role: 'user' | 'assistant';
+      text: string;
+      imageDataUrl?: string;
+    }>;
+  },
+): Promise<string | null> {
+  const models = ['gpt-4o-mini', 'gpt-4o'] as const;
+  const openAiMessages: Array<{
+    role: 'system' | 'user' | 'assistant';
+    content:
+      | string
+      | Array<{type: 'text'; text: string} | {type: 'image_url'; image_url: {url: string}}>;
+  }> = [{role: 'system', content: params.systemInstruction}];
+
+  for (const m of params.messages) {
+    if (m.role === 'user' && m.imageDataUrl) {
+      openAiMessages.push({
+        role: 'user',
+        content: [
+          {type: 'image_url', image_url: {url: m.imageDataUrl}},
+          {type: 'text', text: m.text},
+        ],
+      });
+    } else {
+      openAiMessages.push({role: m.role, content: m.text});
+    }
+  }
+
+  for (const model of models) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 16000);
+    try {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          messages: openAiMessages,
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) continue;
+      const data = (await res.json()) as {
+        choices?: Array<{message?: {content?: string}}>;
+      };
+      const text = data.choices?.[0]?.message?.content?.trim();
+      if (text) return text;
+    } catch {
+      // retry next model or fall back cleanly
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
 export default async function handler(req: VercelRequestLike, res: VercelResponseLike) {
   if (req.method !== 'POST') {
     res.status(405).json({error: 'Method not allowed'});
@@ -38,8 +102,9 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
   }
 
   const ai = getGeminiChatClient();
-  if (!ai) {
-    res.status(503).json({error: 'Gemini API key is not configured on the server.'});
+  const openAiKey = process.env.OPENAI_API_KEY;
+  if (!ai && !openAiKey) {
+    res.status(503).json({error: 'AI chat service is not configured yet.'});
     return;
   }
 
@@ -107,31 +172,55 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
   ];
 
   try {
-    let response: Awaited<ReturnType<GoogleGenAI['models']['generateContent']>> | null = null;
-    let lastError: unknown = new Error('Chat failed.');
-    for (const attempt of attempts) {
-      if (attempt.delayBeforeMs > 0) {
-        await new Promise((r) => setTimeout(r, attempt.delayBeforeMs));
+    let reply = '';
+
+    if (openAiKey) {
+      const openAiMessages = messages.map((msg, idx) => {
+        const isLastUser = idx === messages.length - 1 && msg.role === 'user';
+        return {
+          role: msg.role,
+          text: msg.text.trim().slice(0, 2000),
+          ...(isLastUser && imageBase64 && imageBase64.length <= 4_000_000
+            ? {imageDataUrl: `data:${mimeType};base64,${imageBase64}`}
+            : {}),
+        };
+      });
+      const openAiReply = await callOpenAiChat(openAiKey, {
+        systemInstruction,
+        messages: openAiMessages,
+      });
+      if (openAiReply) {
+        reply = openAiReply.replace(/[*#_`]/g, '').trim();
       }
-      try {
-        response = await ai.models.generateContent({
-          model: attempt.model,
-          contents,
-          config: {
-            systemInstruction,
-            ...(attempt.useLowThinking ? {thinkingConfig: {thinkingLevel: ThinkingLevel.LOW}} : {}),
-          },
-        });
-        break;
-      } catch (err) {
-        lastError = err;
-      }
-    }
-    if (!response) {
-      throw lastError;
     }
 
-    const reply = response.text?.replace(/[*#_`]/g, '').trim() ?? '';
+    if (!reply && ai) {
+      let response: Awaited<ReturnType<GoogleGenAI['models']['generateContent']>> | null = null;
+      let lastError: unknown = new Error('Chat failed.');
+      for (const attempt of attempts) {
+        if (attempt.delayBeforeMs > 0) {
+          await new Promise((r) => setTimeout(r, attempt.delayBeforeMs));
+        }
+        try {
+          response = await ai.models.generateContent({
+            model: attempt.model,
+            contents,
+            config: {
+              systemInstruction,
+              ...(attempt.useLowThinking ? {thinkingConfig: {thinkingLevel: ThinkingLevel.LOW}} : {}),
+            },
+          });
+          break;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+      if (!response) {
+        throw lastError;
+      }
+      reply = response.text?.replace(/[*#_`]/g, '').trim() ?? '';
+    }
+
     if (!reply) {
       res.status(502).json({error: 'No chat response returned.'});
       return;

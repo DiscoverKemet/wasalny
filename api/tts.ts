@@ -133,6 +133,63 @@ const ttsAi = apiKey
     })
   : null;
 
+async function synthesizeWithOpenAiTts(
+  apiKey: string,
+  text: string,
+  voiceName: string,
+  instructions: string,
+): Promise<{audioBase64: string; mimeType: string; provider: 'openai'; model: string} | null> {
+  const voiceMap: Record<string, string> = {
+    Zephyr: 'coral',
+    Kore: 'nova',
+    Charon: 'onyx',
+    Puck: 'echo',
+    Fenrir: 'ash',
+  };
+  const openAiVoice = voiceMap[voiceName] ?? 'coral';
+  const models = ['gpt-4o-mini-tts', 'tts-1'] as const;
+
+  for (const model of models) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+    try {
+      const payload: Record<string, unknown> = {
+        model,
+        input: text,
+        voice: openAiVoice,
+        response_format: 'mp3',
+      };
+      if (model === 'gpt-4o-mini-tts') {
+        payload.instructions = instructions;
+      }
+      const res = await fetch('https://api.openai.com/v1/audio/speech', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      if (!res.ok) continue;
+      const buf = await res.arrayBuffer();
+      if (buf && buf.byteLength > 0) {
+        return {
+          audioBase64: Buffer.from(buf).toString('base64'),
+          mimeType: 'audio/mpeg',
+          provider: 'openai',
+          model,
+        };
+      }
+    } catch {
+      // try fallback
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
 export default async function handler(req: VercelRequestLike, res: VercelResponseLike) {
   if (req.method !== 'POST') {
     res.status(405).json({error: 'Method not allowed'});
@@ -167,6 +224,7 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
       : 'Zephyr';
 
   const fishKey = process.env.FISH_AUDIO_API_KEY;
+  const openAiKey = process.env.OPENAI_API_KEY;
   const preferGemini = body.preferGemini === true;
 
   if (fishKey && !preferGemini) {
@@ -177,7 +235,15 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
         return;
       }
     } catch {
-      // Fallback to Gemini TTS
+      // Fallback to OpenAI / Gemini TTS
+    }
+  }
+
+  if (openAiKey && !preferGemini) {
+    const openAiTts = await synthesizeWithOpenAiTts(openAiKey, cleanText, requestedVoice, style);
+    if (openAiTts) {
+      res.status(200).json(openAiTts);
+      return;
     }
   }
 
@@ -226,6 +292,14 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
     }
   }
 
+  if (openAiKey && preferGemini) {
+    const openAiTts = await synthesizeWithOpenAiTts(openAiKey, cleanText, requestedVoice, style);
+    if (openAiTts) {
+      res.status(200).json(openAiTts);
+      return;
+    }
+  }
+
   if (fishKey && preferGemini) {
     try {
       const fishResult = await synthesizeWithFishAudio(fishKey, cleanText);
@@ -238,5 +312,5 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
     }
   }
 
-  res.status(ttsAi ? 502 : 503).json({error: lastError});
+  res.status(ttsAi || openAiKey ? 502 : 503).json({error: lastError});
 }
