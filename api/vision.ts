@@ -42,6 +42,44 @@ function getGeminiVisionClient(): GoogleGenAI | null {
   });
 }
 
+async function generateVisionWithFallback(
+  ai: GoogleGenAI,
+  params: {
+    contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
+    systemInstruction: string;
+    responseMimeType?: string;
+    responseSchema?: NonNullable<Parameters<GoogleGenAI['models']['generateContent']>[0]['config']>['responseSchema'];
+  },
+) {
+  const attempts: Array<{model: string; useLowThinking: boolean; delayBeforeMs: number}> = [
+    {model: 'gemini-4-hydrogen', useLowThinking: true, delayBeforeMs: 0},
+    {model: 'gemini-3.5-flash-lite', useLowThinking: false, delayBeforeMs: 350},
+    {model: 'gemini-4-hydrogen', useLowThinking: true, delayBeforeMs: 750},
+  ];
+
+  let lastError: unknown = new Error('Model unavailable');
+  for (const attempt of attempts) {
+    if (attempt.delayBeforeMs > 0) {
+      await new Promise((r) => setTimeout(r, attempt.delayBeforeMs));
+    }
+    try {
+      return await ai.models.generateContent({
+        model: attempt.model,
+        contents: params.contents,
+        config: {
+          systemInstruction: params.systemInstruction,
+          ...(attempt.useLowThinking ? {thinkingConfig: {thinkingLevel: ThinkingLevel.LOW}} : {}),
+          ...(params.responseMimeType ? {responseMimeType: params.responseMimeType} : {}),
+          ...(params.responseSchema ? {responseSchema: params.responseSchema} : {}),
+        },
+      });
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError;
+}
+
 export default async function handler(req: VercelRequestLike, res: VercelResponseLike) {
   if (req.method !== 'POST') {
     res.status(405).json({error: 'Method not allowed'});
@@ -143,32 +181,28 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
     });
 
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateVisionWithFallback(ai, {
         contents: {parts},
-        config: {
-          systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
-          thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              matchedName: {
-                type: Type.STRING,
-                nullable: true,
-                description: 'Exact saved name if matched, otherwise null.',
-              },
-              isPhotoOrScreen: {
-                type: Type.BOOLEAN,
-                description: 'True if the face shown is a printed photo, poster, or displayed on a screen rather than a real person.',
-              },
-              spokenText: {
-                type: Type.STRING,
-                description: 'Short natural Arabic spoken sentence explicitly noting whether it is a real person or a photo/screen.',
-              },
+        systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            matchedName: {
+              type: Type.STRING,
+              nullable: true,
+              description: 'Exact saved name if matched, otherwise null.',
             },
-            required: ['spokenText', 'isPhotoOrScreen'],
+            isPhotoOrScreen: {
+              type: Type.BOOLEAN,
+              description: 'True if the face shown is a printed photo, poster, or displayed on a screen rather than a real person.',
+            },
+            spokenText: {
+              type: Type.STRING,
+              description: 'Short natural Arabic spoken sentence explicitly noting whether it is a real person or a photo/screen.',
+            },
           },
+          required: ['spokenText', 'isPhotoOrScreen'],
         },
       });
 
@@ -194,8 +228,7 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
   const taskPrompt = MODE_PROMPTS[mode];
 
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateVisionWithFallback(ai, {
       contents: {
         parts: [
           {
@@ -209,12 +242,7 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
           },
         ],
       },
-      config: {
-        systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
-        thinkingConfig: {
-          thinkingLevel: ThinkingLevel.LOW,
-        },
-      },
+      systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
     });
 
     const text = response.text?.replace(/[*#_`]/g, '').trim() ?? '';

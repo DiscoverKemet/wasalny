@@ -14,7 +14,7 @@ export function captureVideoFrameBase64(
     throw new Error('الكاميرا لسه بتفتح، جرب بعد ثانية.');
   }
 
-  const maxW = highRes ? 1440 : 1080;
+  const maxW = highRes ? 1280 : 1024;
   const scale = Math.min(1, maxW / videoElement.videoWidth);
   const width = Math.max(1, Math.round(videoElement.videoWidth * scale));
   const height = Math.max(1, Math.round(videoElement.videoHeight * scale));
@@ -28,7 +28,7 @@ export function captureVideoFrameBase64(
   }
 
   ctx.drawImage(videoElement, 0, 0, width, height);
-  const dataUrl = canvas.toDataURL('image/jpeg', highRes ? 0.92 : 0.86);
+  const dataUrl = canvas.toDataURL('image/jpeg', highRes ? 0.88 : 0.84);
   const imageBase64 = dataUrl.split(',')[1] ?? '';
   if (!imageBase64) {
     throw new Error('تعذر التقاط صورة واضحة.');
@@ -69,25 +69,40 @@ export async function analyzeWithServerVision(
 ): Promise<string> {
   const highRes = mode === 'ocr' || mode === 'medicine';
   const {imageBase64, mimeType} = captureVideoFrameBase64(videoElement, highRes);
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 16000);
 
-  try {
-    const res = await fetch('/api/vision', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({imageBase64, mimeType, mode, dialect}),
-      signal: controller.signal,
-    });
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 36000);
 
-    const data = (await res.json().catch(() => ({}))) as {text?: string; error?: string};
-    if (!res.ok || !data.text) {
-      throw new Error(data.error ?? 'تعذر تحليل الصورة الآن.');
+    try {
+      const res = await fetch('/api/vision', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({imageBase64, mimeType, mode, dialect}),
+        signal: controller.signal,
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {text?: string; error?: string};
+      if (res.ok && data.text) {
+        return data.text;
+      }
+      lastError = new Error(data.error ?? 'تعذر تحليل الصورة الآن.');
+      if (res.status >= 400 && res.status < 500) {
+        break;
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error('تعذر تحليل الصورة الآن.');
+    } finally {
+      window.clearTimeout(timer);
     }
-    return data.text;
-  } finally {
-    window.clearTimeout(timer);
+
+    if (attempt === 0) {
+      await new Promise((r) => setTimeout(r, 450));
+    }
   }
+
+  throw lastError ?? new Error('تعذر تحليل الصورة الآن.');
 }
 
 export function captureFaceDataUrl(videoElement: HTMLVideoElement): string {

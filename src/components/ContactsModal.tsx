@@ -139,7 +139,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
       dir="rtl"
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#111827]/50 dark:bg-black/70 p-0 sm:p-4"
     >
-      <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white dark:bg-[#1E293B] border border-[#E5E7EB] dark:border-[#334155] p-6 space-y-5 shadow-xl">
+      <div className="w-full max-w-lg max-h-[92%] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white dark:bg-[#1E293B] border border-[#E5E7EB] dark:border-[#334155] p-6 space-y-5 shadow-xl">
         <div className="flex items-center justify-between gap-4 pb-4 border-b border-[#E5E7EB] dark:border-[#334155]">
           <div className="flex items-center gap-2.5">
             <Users className="w-5 h-5 text-[#FF5A1F]" strokeWidth={1.75} aria-hidden="true" />

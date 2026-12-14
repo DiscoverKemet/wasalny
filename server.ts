@@ -18,58 +18,99 @@ const DIALECT_STYLES: Record<string, string> = {
   msa: 'Speak in natural, warm Modern Standard Arabic. Sound genuinely human, articulate, and reassuring—never robotic.',
 };
 
-async function synthesizeWithFishAudio(
+const FISH_MODEL_CANDIDATES: Array<string | null> = [
+  's3-pro-free',
+  's3-pro',
+  's2.1-pro',
+  's2-pro',
+  's1',
+  null,
+];
+let cachedFishModel: string | null | undefined = undefined;
+
+async function callFishAudioModel(
   apiKey: string,
   text: string,
-): Promise<{audioBase64: string; mimeType: string; provider: 'fishaudio'} | null> {
+  modelHeader: string | null,
+  timeoutMs: number,
+): Promise<{audioBase64: string; mimeType: string; provider: 'fishaudio'; model: string} | null> {
   const payload = {
     text,
     reference_id: FIXED_FISH_VOICE_ID,
     format: 'mp3',
     mp3_bitrate: 128,
     normalize: true,
+    latency: 'balanced',
   };
 
-  // Try recommended model first, then fallback models if account tier restricts s3-pro
-  const modelHeaders: Array<string | null> = ['s3-pro', 's2.1-pro', 's2-pro', 's3-pro-free', null];
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${apiKey}`,
+    'Content-Type': 'application/json',
+  };
+  if (modelHeader) {
+    headers.model = modelHeader;
+  }
 
-  for (const modelHeader of modelHeaders) {
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    };
-    if (modelHeader) {
-      headers.model = modelHeader;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch('https://api.fish.audio/v1/tts', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    if (response.ok) {
+      const arrayBuffer = await response.arrayBuffer();
+      if (arrayBuffer && arrayBuffer.byteLength > 0) {
+        return {
+          audioBase64: Buffer.from(arrayBuffer).toString('base64'),
+          mimeType: 'audio/mpeg',
+          provider: 'fishaudio',
+          model: modelHeader ?? 'default',
+        };
+      }
+      return null;
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
+    if (![400, 402, 403, 404, 422].includes(response.status)) {
+      throw new Error(`FISH_FATAL_${response.status}`);
+    }
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
+async function synthesizeWithFishAudio(
+  apiKey: string,
+  text: string,
+): Promise<{audioBase64: string; mimeType: string; provider: 'fishaudio'; model: string} | null> {
+  if (cachedFishModel !== undefined) {
     try {
-      const response = await fetch('https://api.fish.audio/v1/tts', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-
-      if (response.ok) {
-        const arrayBuffer = await response.arrayBuffer();
-        if (arrayBuffer && arrayBuffer.byteLength > 0) {
-          return {
-            audioBase64: Buffer.from(arrayBuffer).toString('base64'),
-            mimeType: 'audio/mpeg',
-            provider: 'fishaudio',
-          };
-        }
-      } else if (![400, 402, 403, 404, 422].includes(response.status)) {
-        // Non-model error (e.g. 401 invalid key or 5xx); stop retrying alternate models
+      const hit = await callFishAudioModel(apiKey, text, cachedFishModel, 12000);
+      if (hit) return hit;
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('FISH_FATAL_')) {
         return null;
       }
-    } catch {
-      // Retry next model or timeout gracefully
-    } finally {
-      clearTimeout(timer);
+    }
+    cachedFishModel = undefined;
+  }
+
+  for (const modelHeader of FISH_MODEL_CANDIDATES) {
+    try {
+      const result = await callFishAudioModel(apiKey, text, modelHeader, 7000);
+      if (result) {
+        cachedFishModel = modelHeader;
+        return result;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('FISH_FATAL_')) {
+        return null;
+      }
     }
   }
 
@@ -87,6 +128,44 @@ const visionAi = geminiKey
       },
     })
   : null;
+
+async function generateMultimodalWithFallback(
+  ai: GoogleGenAI,
+  params: {
+    contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
+    systemInstruction: string;
+    responseMimeType?: string;
+    responseSchema?: NonNullable<Parameters<GoogleGenAI['models']['generateContent']>[0]['config']>['responseSchema'];
+  },
+) {
+  const attempts: Array<{model: string; useLowThinking: boolean; delayBeforeMs: number}> = [
+    {model: 'gemini-4-hydrogen', useLowThinking: true, delayBeforeMs: 0},
+    {model: 'gemini-3.5-flash-lite', useLowThinking: false, delayBeforeMs: 350},
+    {model: 'gemini-4-hydrogen', useLowThinking: true, delayBeforeMs: 750},
+  ];
+
+  let lastError: unknown = new Error('Model unavailable');
+  for (const attempt of attempts) {
+    if (attempt.delayBeforeMs > 0) {
+      await new Promise((r) => setTimeout(r, attempt.delayBeforeMs));
+    }
+    try {
+      return await ai.models.generateContent({
+        model: attempt.model,
+        contents: params.contents,
+        config: {
+          systemInstruction: params.systemInstruction,
+          ...(attempt.useLowThinking ? {thinkingConfig: {thinkingLevel: ThinkingLevel.LOW}} : {}),
+          ...(params.responseMimeType ? {responseMimeType: params.responseMimeType} : {}),
+          ...(params.responseSchema ? {responseSchema: params.responseSchema} : {}),
+        },
+      });
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError;
+}
 
 const ttsAi = geminiKey
   ? new GoogleGenAI({
@@ -238,34 +317,30 @@ async function startServer() {
       });
 
       try {
-        const response = await visionAi.models.generateContent({
-          model: 'gemini-4-hydrogen',
+        const response = await generateMultimodalWithFallback(visionAi, {
           contents: {parts},
-          config: {
-            systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
-            thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                matchedName: {
-                  type: Type.STRING,
-                  nullable: true,
-                  description: 'Exact saved name if matched, otherwise null.',
-                },
-                isPhotoOrScreen: {
-                  type: Type.BOOLEAN,
-                  description:
-                    'True if the face shown is a printed photo, poster, or displayed on a screen rather than a real person.',
-                },
-                spokenText: {
-                  type: Type.STRING,
-                  description:
-                    'Short natural Arabic spoken sentence explicitly noting whether it is a real person or a photo/screen.',
-                },
+          systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              matchedName: {
+                type: Type.STRING,
+                nullable: true,
+                description: 'Exact saved name if matched, otherwise null.',
               },
-              required: ['spokenText', 'isPhotoOrScreen'],
+              isPhotoOrScreen: {
+                type: Type.BOOLEAN,
+                description:
+                  'True if the face shown is a printed photo, poster, or displayed on a screen rather than a real person.',
+              },
+              spokenText: {
+                type: Type.STRING,
+                description:
+                  'Short natural Arabic spoken sentence explicitly noting whether it is a real person or a photo/screen.',
+              },
             },
+            required: ['spokenText', 'isPhotoOrScreen'],
           },
         });
 
@@ -293,8 +368,7 @@ async function startServer() {
     const taskPrompt = VISION_MODE_PROMPTS[mode];
 
     try {
-      const response = await visionAi.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateMultimodalWithFallback(visionAi, {
         contents: {
           parts: [
             {
@@ -308,12 +382,7 @@ async function startServer() {
             },
           ],
         },
-        config: {
-          systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
-          },
-        },
+        systemInstruction: `${dialectRule} لا تستخدم علامات النجمة أو الترقيم المعقد.`,
       });
 
       const text = response.text?.replace(/[*#_`]/g, '').trim() ?? '';
@@ -393,13 +462,9 @@ async function startServer() {
     });
 
     try {
-      const response = await visionAi.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateMultimodalWithFallback(visionAi, {
         contents,
-        config: {
-          systemInstruction,
-          thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
-        },
+        systemInstruction,
       });
 
       const reply = response.text?.replace(/[*#_`]/g, '').trim() ?? '';
@@ -415,10 +480,14 @@ async function startServer() {
     }
   });
 
+  const VALID_GEMINI_VOICES = new Set(['Zephyr', 'Kore', 'Charon', 'Puck', 'Fenrir']);
+
   app.post('/api/tts', async (req, res) => {
     const body = req.body as {
       text?: unknown;
       dialect?: unknown;
+      voiceName?: unknown;
+      preferGemini?: unknown;
     };
 
     const rawText = typeof body?.text === 'string' ? body.text : '';
@@ -434,11 +503,18 @@ async function startServer() {
     }
 
     const requestedDialect = typeof body?.dialect === 'string' ? body.dialect : 'eg';
-    const style = DIALECT_STYLES[requestedDialect] ?? DIALECT_STYLES.eg;
+    const baseStyle = DIALECT_STYLES[requestedDialect] ?? DIALECT_STYLES.eg;
+    const style = `${baseStyle} Pronounce Arabic words fluently and naturally with accurate vowels, and pronounce any foreign words or numbers cleanly.`;
+    const requestedVoice =
+      typeof body?.voiceName === 'string' && VALID_GEMINI_VOICES.has(body.voiceName)
+        ? body.voiceName
+        : 'Zephyr';
 
-    // 1. Always use the single approved Fish Audio voice when configured
     const fishKey = process.env.FISH_AUDIO_API_KEY;
-    if (fishKey) {
+    const preferGemini = body?.preferGemini === true;
+
+    // 1. Primary path (unless caller explicitly prefers Gemini first): Fish Audio
+    if (fishKey && !preferGemini) {
       try {
         const fishResult = await synthesizeWithFishAudio(fishKey, cleanText);
         if (fishResult) {
@@ -450,54 +526,66 @@ async function startServer() {
       }
     }
 
-    // 2. Fallback to Gemini 3.8 Neural TTS (single default voice Kore)
-    if (!ttsAi) {
-      res.status(503).json({
-        error: 'Neural TTS is not configured on the server yet.',
-      });
-      return;
-    }
+    // 2. Gemini 3.8 Neural TTS (flagship flash-tts first, then flash-lite-tts)
+    let lastError = 'Neural TTS is not configured on the server yet.';
+    if (ttsAi) {
+      const geminiModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
 
-    try {
-      const response = await ttsAi.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [
-          {
-            role: 'user',
-            parts: [
+      for (const model of geminiModels) {
+        try {
+          const response = await ttsAi.models.generateContent({
+            model,
+            contents: [
               {
-                text: cleanText,
-                speechMetadata: {
-                  style,
-                },
+                role: 'user',
+                parts: [
+                  {
+                    text: cleanText,
+                    speechMetadata: {
+                      style,
+                    },
+                  },
+                ],
               },
             ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {voiceName: 'Kore'},
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {voiceName: requestedVoice},
+                },
+              },
             },
-          },
-        },
-      });
+          });
 
-      const part = response.candidates?.[0]?.content?.parts?.[0];
-      const base64Audio = part?.inlineData?.data;
-      const mimeType = part?.inlineData?.mimeType ?? 'audio/wav';
+          const part = response.candidates?.[0]?.content?.parts?.[0];
+          const base64Audio = part?.inlineData?.data;
+          const mimeType = part?.inlineData?.mimeType ?? 'audio/wav';
 
-      if (!base64Audio) {
-        res.status(502).json({error: 'No audio returned from speech model.'});
-        return;
+          if (base64Audio) {
+            res.json({audioBase64: base64Audio, mimeType, provider: 'gemini', model});
+            return;
+          }
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : lastError;
+        }
       }
-
-      res.json({audioBase64: base64Audio, mimeType, provider: 'gemini'});
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Speech synthesis failed.';
-      res.status(502).json({error: message});
     }
+
+    // 3. If preferGemini failed or hit free-tier quota, fall back cleanly to Fish Audio
+    if (fishKey && preferGemini) {
+      try {
+        const fishResult = await synthesizeWithFishAudio(fishKey, cleanText);
+        if (fishResult) {
+          res.json(fishResult);
+          return;
+        }
+      } catch {
+        // ignore and return error below
+      }
+    }
+
+    res.status(ttsAi ? 502 : 503).json({error: lastError});
   });
 
   if (!isProd) {

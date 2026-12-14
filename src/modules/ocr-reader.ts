@@ -35,7 +35,7 @@ function captureEnhancedFrame(videoElement: HTMLVideoElement): HTMLCanvasElement
   const width = videoElement.videoWidth || 1280;
   const height = videoElement.videoHeight || 720;
 
-  const maxDim = 1440;
+  const maxDim = 1280;
   const scale = Math.min(1, maxDim / Math.max(width, height));
   const targetW = Math.round(width * scale);
   const targetH = Math.round(height * scale);
@@ -49,6 +49,74 @@ function captureEnhancedFrame(videoElement: HTMLVideoElement): HTMLCanvasElement
   ctx.filter = 'contrast(1.18)';
   ctx.drawImage(videoElement, 0, 0, targetW, targetH);
   return canvas;
+}
+
+/**
+ * Filters out garbled low-confidence Tesseract tokens (isolated single letters,
+ * mixed-case OCR noise like "ewctE rf RR UEF") so blind users never hear nonsense.
+ */
+function extractCleanReadableOcrText(rawText: string, confidence: number): string {
+  if (confidence < 56) return '';
+
+  const sanitized = sanitizeText(rawText, 600);
+  if (!sanitized) return '';
+
+  const tokens = sanitized
+    .split(/\s+/)
+    .map((t) => t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    .filter(Boolean);
+
+  if (tokens.length === 0) return '';
+
+  let validTokens: string[] = [];
+  let gibberishCount = 0;
+
+  for (const tok of tokens) {
+    // Reject single stray letters unless numeric
+    if (tok.length === 1 && !/^\d$/.test(tok)) {
+      gibberishCount += 1;
+      continue;
+    }
+
+    // Reject erratic internal mixed-case English noise (e.g. ewctE, EhE, IJt)
+    const isMixedCaseNoise = /[a-z][A-Z]/.test(tok) && tok.length <= 6;
+    if (isMixedCaseNoise) {
+      gibberishCount += 1;
+      continue;
+    }
+
+    // Reject long Latin consonant-only chunks without vowels (not real words)
+    if (/^[A-Za-z]{3,}$/.test(tok) && !/[aeiouyAEIOUY]/.test(tok)) {
+      gibberishCount += 1;
+      continue;
+    }
+
+    // Keep meaningful Arabic words (>= 2 chars), numbers (>= 2 digits), or real words
+    const hasArabic = /[\u0600-\u06FF]/.test(tok);
+    const hasLatin = /[A-Za-z]/.test(tok);
+    if (hasArabic && hasLatin) {
+      gibberishCount += 1;
+      continue;
+    }
+
+    if (tok.length >= 2) {
+      validTokens.push(tok);
+    }
+  }
+
+  // If more than 40% of recognized tokens were noise, frame is unreadable
+  if (gibberishCount > validTokens.length || validTokens.length < 2) {
+    // Allow a single clear >=4 char word or >=2 digit number if zero noise
+    if (gibberishCount === 0 && validTokens.length === 1 && validTokens[0].length >= 4) {
+      return validTokens[0];
+    }
+    return '';
+  }
+
+  const meaningfulCount = validTokens.filter((t) => t.length >= 3).length;
+  if (meaningfulCount === 0) return '';
+
+  return validTokens.join(' ');
 }
 
 export interface OCRResult {
@@ -72,7 +140,8 @@ export async function readTextFromVideo(
   }
 
   // 1. Primary: Multilingual AI Vision reading across all world languages when online
-  if (typeof navigator !== 'undefined' && navigator.onLine) {
+  const isOnline = typeof navigator !== 'undefined' && navigator.onLine;
+  if (isOnline) {
     try {
       const aiText = await analyzeWithServerVision(videoElement, 'ocr', dialect);
       if (aiText && aiText.trim().length >= 2) {
@@ -83,22 +152,18 @@ export async function readTextFromVideo(
         };
       }
     } catch {
-      // Fallback cleanly to local Tesseract OCR if AI endpoint is unavailable
+      // Fall through carefully to strictly-validated local OCR
     }
   }
 
-  // 2. Offline Fallback: Local Tesseract OCR (Arabic + English)
+  // 2. Offline / Backup: Local Tesseract OCR with strict confidence + anti-gibberish gate
   const worker = await ensureOCRWorker();
   const frameCanvas = captureEnhancedFrame(videoElement);
   const {data} = await worker.recognize(frameCanvas);
 
-  const cleaned = sanitizeText(data.text ?? '', 500)
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length >= 2)
-    .join(' ');
+  const cleaned = extractCleanReadableOcrText(data.text ?? '', data.confidence ?? 0);
 
-  if (!cleaned || cleaned.length < 2) {
+  if (!cleaned) {
     return {
       text: '',
       spokenMessageAr: copy.ocrNoText,

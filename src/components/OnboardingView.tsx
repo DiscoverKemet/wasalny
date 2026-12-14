@@ -214,7 +214,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   return (
     <div
       dir="rtl"
-      className="min-h-[100dvh] bg-[#F8F9FA] dark:bg-[#0F172A] text-[#111827] dark:text-[#F8FAFC] flex flex-col"
+      className="flex-1 min-h-full bg-[#F8F9FA] dark:bg-[#0F172A] text-[#111827] dark:text-[#F8FAFC] flex flex-col"
     >
       {/* Top Minimal Brand Header */}
       <header className="bg-white dark:bg-[#1E293B] border-b border-[#E5E7EB] dark:border-[#334155]">

@@ -50,7 +50,7 @@ const DEFAULT_SETTINGS: UserSettings = {
   hasHeardSafetyNotice: false,
   theme: 'light',
   dialect: 'eg',
-  voiceName: 'Kore',
+  voiceName: 'Auto',
   contacts: [],
   sosTriggerPhrase: 'نجدة',
   sosNumbers: [],
@@ -199,7 +199,7 @@ export function loadSettings(): UserSettings {
     const voiceName: VoicePersonaId =
       typeof parsed.voiceName === 'string' && VALID_VOICES.has(parsed.voiceName)
         ? (parsed.voiceName as VoicePersonaId)
-        : 'Kore';
+        : 'Auto';
 
     const contacts: TrustedContact[] = Array.isArray(parsed.contacts)
       ? parsed.contacts
@@ -243,7 +243,7 @@ export function saveSettings(settings: UserSettings): UserSettings {
   const dialect: ArabicDialect = VALID_DIALECTS.has(settings.dialect) ? settings.dialect : 'eg';
   const voiceName: VoicePersonaId = VALID_VOICES.has(settings.voiceName)
     ? settings.voiceName
-    : 'Kore';
+    : 'Auto';
 
   const clean: UserSettings = {
     userName: sanitizeText(settings.userName, 40),

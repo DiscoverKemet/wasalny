@@ -131,7 +131,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       {/* Main Conversation Card */}
       <section
         aria-label="محادثة وصلني الذكية"
-        className="surface-card rounded-3xl flex flex-col flex-1 min-h-[380px] max-h-[calc(100dvh-160px)] overflow-hidden"
+        className="surface-card waslni-chat-card rounded-3xl flex flex-col flex-1 min-h-[320px] overflow-hidden"
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-[#E5E7EB] dark:border-[#334155] flex items-center justify-between gap-3 shrink-0">

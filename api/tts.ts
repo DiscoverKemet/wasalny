@@ -11,6 +11,7 @@ interface VercelResponseLike {
 }
 
 const FIXED_FISH_VOICE_ID = 'ac679f7d875a465c9343c92e3b77ea7b';
+const VALID_GEMINI_VOICES = new Set(['Zephyr', 'Kore', 'Charon', 'Puck', 'Fenrir']);
 
 const DIALECT_STYLES: Record<string, string> = {
   eg: 'Speak in natural, warm, expressive Egyptian Arabic (Cairene dialect). Sound genuinely human, helpful, and conversational—never robotic.',
@@ -20,56 +21,99 @@ const DIALECT_STYLES: Record<string, string> = {
   msa: 'Speak in natural, warm Modern Standard Arabic. Sound genuinely human, articulate, and reassuring—never robotic.',
 };
 
-async function synthesizeWithFishAudio(
+const FISH_MODEL_CANDIDATES: Array<string | null> = [
+  's3-pro-free',
+  's3-pro',
+  's2.1-pro',
+  's2-pro',
+  's1',
+  null,
+];
+let cachedFishModel: string | null | undefined = undefined;
+
+async function callFishAudioModel(
   apiKey: string,
   text: string,
-): Promise<{audioBase64: string; mimeType: string; provider: 'fishaudio'} | null> {
+  modelHeader: string | null,
+  timeoutMs: number,
+): Promise<{audioBase64: string; mimeType: string; provider: 'fishaudio'; model: string} | null> {
   const payload = {
     text,
     reference_id: FIXED_FISH_VOICE_ID,
     format: 'mp3',
     mp3_bitrate: 128,
     normalize: true,
+    latency: 'balanced',
   };
 
-  const modelHeaders: Array<string | null> = ['s3-pro', 's2.1-pro', 's2-pro', 's3-pro-free', null];
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${apiKey}`,
+    'Content-Type': 'application/json',
+  };
+  if (modelHeader) {
+    headers.model = modelHeader;
+  }
 
-  for (const modelHeader of modelHeaders) {
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    };
-    if (modelHeader) {
-      headers.model = modelHeader;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch('https://api.fish.audio/v1/tts', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    if (response.ok) {
+      const arrayBuffer = await response.arrayBuffer();
+      if (arrayBuffer && arrayBuffer.byteLength > 0) {
+        return {
+          audioBase64: Buffer.from(arrayBuffer).toString('base64'),
+          mimeType: 'audio/mpeg',
+          provider: 'fishaudio',
+          model: modelHeader ?? 'default',
+        };
+      }
+      return null;
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
+    if (![400, 402, 403, 404, 422].includes(response.status)) {
+      throw new Error(`FISH_FATAL_${response.status}`);
+    }
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
+async function synthesizeWithFishAudio(
+  apiKey: string,
+  text: string,
+): Promise<{audioBase64: string; mimeType: string; provider: 'fishaudio'; model: string} | null> {
+  if (cachedFishModel !== undefined) {
     try {
-      const response = await fetch('https://api.fish.audio/v1/tts', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-
-      if (response.ok) {
-        const arrayBuffer = await response.arrayBuffer();
-        if (arrayBuffer && arrayBuffer.byteLength > 0) {
-          return {
-            audioBase64: Buffer.from(arrayBuffer).toString('base64'),
-            mimeType: 'audio/mpeg',
-            provider: 'fishaudio',
-          };
-        }
-      } else if (![400, 402, 403, 404, 422].includes(response.status)) {
+      const hit = await callFishAudioModel(apiKey, text, cachedFishModel, 12000);
+      if (hit) return hit;
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('FISH_FATAL_')) {
         return null;
       }
-    } catch {
-      // Try next model header gracefully
-    } finally {
-      clearTimeout(timer);
+    }
+    cachedFishModel = undefined;
+  }
+
+  for (const modelHeader of FISH_MODEL_CANDIDATES) {
+    try {
+      const result = await callFishAudioModel(apiKey, text, modelHeader, 7000);
+      if (result) {
+        cachedFishModel = modelHeader;
+        return result;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('FISH_FATAL_')) {
+        return null;
+      }
     }
   }
 
@@ -98,6 +142,8 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
   const body = (req.body ?? {}) as {
     text?: unknown;
     dialect?: unknown;
+    voiceName?: unknown;
+    preferGemini?: unknown;
   };
 
   const rawText = typeof body.text === 'string' ? body.text : '';
@@ -113,10 +159,17 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
   }
 
   const requestedDialect = typeof body.dialect === 'string' ? body.dialect : 'eg';
-  const style = DIALECT_STYLES[requestedDialect] ?? DIALECT_STYLES.eg;
+  const baseStyle = DIALECT_STYLES[requestedDialect] ?? DIALECT_STYLES.eg;
+  const style = `${baseStyle} Pronounce Arabic words fluently and naturally with accurate vowels, and pronounce any foreign words or numbers cleanly.`;
+  const requestedVoice =
+    typeof body.voiceName === 'string' && VALID_GEMINI_VOICES.has(body.voiceName)
+      ? body.voiceName
+      : 'Zephyr';
 
   const fishKey = process.env.FISH_AUDIO_API_KEY;
-  if (fishKey) {
+  const preferGemini = body.preferGemini === true;
+
+  if (fishKey && !preferGemini) {
     try {
       const fishResult = await synthesizeWithFishAudio(fishKey, cleanText);
       if (fishResult) {
@@ -128,49 +181,62 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
     }
   }
 
-  if (!ttsAi) {
-    res.status(503).json({error: 'Neural TTS is not configured on the server yet.'});
-    return;
-  }
+  let lastError = 'Neural TTS is not configured on the server yet.';
+  if (ttsAi) {
+    const geminiModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
 
-  try {
-    const response = await ttsAi.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
-      contents: [
-        {
-          role: 'user',
-          parts: [
+    for (const model of geminiModels) {
+      try {
+        const response = await ttsAi.models.generateContent({
+          model,
+          contents: [
             {
-              text: cleanText,
-              speechMetadata: {
-                style,
-              },
+              role: 'user',
+              parts: [
+                {
+                  text: cleanText,
+                  speechMetadata: {
+                    style,
+                  },
+                },
+              ],
             },
           ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: {voiceName: 'Kore'},
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {voiceName: requestedVoice},
+              },
+            },
           },
-        },
-      },
-    });
+        });
 
-    const part = response.candidates?.[0]?.content?.parts?.[0];
-    const base64Audio = part?.inlineData?.data;
-    const mimeType = part?.inlineData?.mimeType ?? 'audio/wav';
+        const part = response.candidates?.[0]?.content?.parts?.[0];
+        const base64Audio = part?.inlineData?.data;
+        const mimeType = part?.inlineData?.mimeType ?? 'audio/wav';
 
-    if (!base64Audio) {
-      res.status(502).json({error: 'No audio returned from speech model.'});
-      return;
+        if (base64Audio) {
+          res.status(200).json({audioBase64: base64Audio, mimeType, provider: 'gemini', model});
+          return;
+        }
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : lastError;
+      }
     }
-
-    res.status(200).json({audioBase64: base64Audio, mimeType, provider: 'gemini'});
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Speech synthesis failed.';
-    res.status(502).json({error: message});
   }
+
+  if (fishKey && preferGemini) {
+    try {
+      const fishResult = await synthesizeWithFishAudio(fishKey, cleanText);
+      if (fishResult) {
+        res.status(200).json(fishResult);
+        return;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  res.status(ttsAi ? 502 : 503).json({error: lastError});
 }

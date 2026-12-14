@@ -123,14 +123,13 @@ function convertSpokenArabicNumberWords(text: string): string {
   return out;
 }
 
-function base64ToBlobUrl(base64: string, mimeType: string): string {
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  const blob = new Blob([bytes], {type: mimeType});
-  return URL.createObjectURL(blob);
+  return bytes.buffer;
 }
 
 function detectDialectMention(norm: string): ArabicDialect | undefined {
@@ -251,12 +250,15 @@ class VoiceEngine {
   private restartTimer: number | null = null;
 
   private activeDialect: ArabicDialect = 'eg';
-  private activeVoiceName: VoicePersonaId = 'Kore';
+  private activeVoiceName: VoicePersonaId = 'Auto';
   private customSosPhrase = 'نجدة';
   private activeAudio: HTMLAudioElement | null = null;
+  private activeBlobUrl: string | null = null;
+  private activeSourceNode: AudioBufferSourceNode | null = null;
+  private audioCtx: AudioContext | null = null;
   private activeAbortController: AbortController | null = null;
   private speechToken = 0;
-  private audioCache = new Map<string, string>();
+  private audioCache = new Map<string, {buffer: ArrayBuffer; mimeType: string}>();
   private audioUnlocked = false;
   private pendingBlockedReplay: (() => void) | null = null;
   private unlockListenerBound = false;
@@ -265,11 +267,43 @@ class VoiceEngine {
     this.setupAudioUnlockListener();
   }
 
+  private getAudioContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    if (this.audioCtx) return this.audioCtx;
+    const Ctor =
+      window.AudioContext ??
+      (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext;
+    if (!Ctor) return null;
+    try {
+      this.audioCtx = new Ctor();
+      return this.audioCtx;
+    } catch {
+      return null;
+    }
+  }
+
   private setupAudioUnlockListener(): void {
     if (typeof window === 'undefined' || this.unlockListenerBound) return;
     this.unlockListenerBound = true;
 
     const unlock = () => {
+      const ctx = this.getAudioContext();
+      if (ctx) {
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => {});
+        }
+        if (!this.audioUnlocked) {
+          try {
+            const silent = ctx.createBuffer(1, 1, 22050);
+            const src = ctx.createBufferSource();
+            src.buffer = silent;
+            src.connect(ctx.destination);
+            src.start(0);
+          } catch {
+            // ignore silent unlock errors
+          }
+        }
+      }
       this.audioUnlocked = true;
       if (this.pendingBlockedReplay) {
         const replay = this.pendingBlockedReplay;
@@ -279,7 +313,9 @@ class VoiceEngine {
     };
 
     window.addEventListener('pointerdown', unlock, {passive: true});
+    window.addEventListener('touchstart', unlock, {passive: true});
     window.addEventListener('keydown', unlock, {passive: true});
+    window.addEventListener('click', unlock, {passive: true});
   }
 
   public setVoiceConfig(
@@ -420,12 +456,12 @@ class VoiceEngine {
     }, 15000);
   }
 
-  private async fetchNeuralTtsBlobUrl(
+  private async fetchNeuralTtsAudio(
     text: string,
     dialect: ArabicDialect,
     voiceName: VoicePersonaId,
     outerSignal: AbortSignal,
-  ): Promise<string | null> {
+  ): Promise<{buffer: ArrayBuffer; mimeType: string} | null> {
     const cacheKey = `${dialect}:${voiceName}:${text}`;
     const cached = this.audioCache.get(cacheKey);
     if (cached) return cached;
@@ -436,13 +472,18 @@ class VoiceEngine {
       const reqController = new AbortController();
       const onOuterAbort = () => reqController.abort();
       outerSignal.addEventListener('abort', onOuterAbort, {once: true});
-      const timeoutId = window.setTimeout(() => reqController.abort(), 14000);
+      const timeoutId = window.setTimeout(() => reqController.abort(), 24000);
 
       try {
         const res = await fetch('/api/tts', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({text, dialect, voiceName}),
+          body: JSON.stringify({
+            text,
+            dialect,
+            voiceName: voiceName === 'Auto' ? 'Zephyr' : voiceName,
+            preferGemini: voiceName !== 'Auto',
+          }),
           signal: reqController.signal,
         });
 
@@ -450,17 +491,18 @@ class VoiceEngine {
         const data = (await res.json()) as {audioBase64?: string; mimeType?: string};
         if (!data.audioBase64) continue;
 
-        const url = base64ToBlobUrl(data.audioBase64, data.mimeType ?? 'audio/mpeg');
+        const payload = {
+          buffer: base64ToArrayBuffer(data.audioBase64),
+          mimeType: data.mimeType ?? 'audio/mpeg',
+        };
         if (this.audioCache.size > 48) {
           const oldestKey = this.audioCache.keys().next().value;
           if (oldestKey) {
-            const oldUrl = this.audioCache.get(oldestKey);
-            if (oldUrl) URL.revokeObjectURL(oldUrl);
             this.audioCache.delete(oldestKey);
           }
         }
-        this.audioCache.set(cacheKey, url);
-        return url;
+        this.audioCache.set(cacheKey, payload);
+        return payload;
       } catch {
         if (outerSignal.aborted) return null;
       } finally {
@@ -472,33 +514,108 @@ class VoiceEngine {
     return null;
   }
 
-  private playAudioBlobUrl(
-    blobUrl: string,
+  private cleanupActivePlayback(): void {
+    if (this.activeSourceNode) {
+      try {
+        this.activeSourceNode.onended = null;
+        this.activeSourceNode.stop();
+        this.activeSourceNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.activeSourceNode = null;
+    }
+    if (this.activeAudio) {
+      try {
+        this.activeAudio.onended = null;
+        this.activeAudio.onerror = null;
+        this.activeAudio.pause();
+        this.activeAudio.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      this.activeAudio = null;
+    }
+    if (this.activeBlobUrl) {
+      URL.revokeObjectURL(this.activeBlobUrl);
+      this.activeBlobUrl = null;
+    }
+  }
+
+  private async playAudioPayload(
+    payload: {buffer: ArrayBuffer; mimeType: string},
     rate: number,
     token: number,
     onDone: () => void,
-    onBlockedOrError: () => void,
-  ): void {
+    onFatalError: () => void,
+  ): Promise<void> {
     if (token !== this.speechToken) return;
+    const clampedRate = Math.min(1.4, Math.max(0.75, rate));
+
+    // 1. Prefer Web Audio AudioContext when unlocked (immune to async fetch gesture timeout)
+    const ctx = this.getAudioContext();
+    if (ctx) {
+      if (ctx.state === 'suspended' && this.audioUnlocked) {
+        try {
+          await ctx.resume();
+        } catch {
+          // ignore resume failure
+        }
+      }
+
+      if (token !== this.speechToken) return;
+
+      if (ctx.state === 'running') {
+        try {
+          const decoded = await ctx.decodeAudioData(payload.buffer.slice(0));
+          if (token !== this.speechToken) return;
+
+          this.cleanupActivePlayback();
+          const source = ctx.createBufferSource();
+          source.buffer = decoded;
+          source.playbackRate.value = clampedRate;
+          source.connect(ctx.destination);
+          this.activeSourceNode = source;
+          source.onended = () => {
+            if (this.activeSourceNode === source) {
+              this.activeSourceNode = null;
+            }
+            onDone();
+          };
+          source.start(0);
+          return;
+        } catch {
+          // Fall through to HTMLAudioElement if decodeAudioData cannot decode
+        }
+      }
+    }
+
+    if (token !== this.speechToken) return;
+
+    // 2. HTMLAudioElement path (handles pre-gesture onboarding or fallback codec)
     try {
+      this.cleanupActivePlayback();
+      const blobUrl = URL.createObjectURL(new Blob([payload.buffer], {type: payload.mimeType}));
       const audio = new Audio(blobUrl);
       audio.volume = 1.0;
-      audio.playbackRate = Math.min(1.4, Math.max(0.75, rate));
+      audio.playbackRate = clampedRate;
       if ('preservesPitch' in audio) {
         (audio as HTMLAudioElement & {preservesPitch: boolean}).preservesPitch = true;
       }
+      this.activeBlobUrl = blobUrl;
       this.activeAudio = audio;
+
       audio.onended = () => {
         if (this.activeAudio === audio) {
-          this.activeAudio = null;
+          this.cleanupActivePlayback();
         }
         onDone();
       };
       audio.onerror = () => {
         if (this.activeAudio === audio) {
-          this.activeAudio = null;
+          this.cleanupActivePlayback();
         }
-        onBlockedOrError();
+        onFatalError();
       };
 
       const playPromise = audio.play();
@@ -509,19 +626,21 @@ class VoiceEngine {
           })
           .catch((err: unknown) => {
             const name = err instanceof Error ? err.name : '';
-            if (name === 'NotAllowedError' && !this.audioUnlocked && token === this.speechToken) {
-              // Wait for first tap/key gesture to play the exact Fish Audio voice cleanly
+            if (name === 'NotAllowedError' && token === this.speechToken) {
+              // Wait for next user tap/key so exact AI voice plays instead of robotic fallback
               this.pendingBlockedReplay = () => {
                 if (token !== this.speechToken) return;
-                void audio.play().catch(onBlockedOrError);
+                void this.playAudioPayload(payload, rate, token, onDone, onFatalError);
               };
               return;
             }
-            onBlockedOrError();
+            this.cleanupActivePlayback();
+            onFatalError();
           });
       }
     } catch {
-      onBlockedOrError();
+      this.cleanupActivePlayback();
+      onFatalError();
     }
   }
 
@@ -573,7 +692,7 @@ class VoiceEngine {
       this.pendingBlockedReplay = null;
       if (token === this.speechToken) {
         this.isSpeakingFlag = false;
-        this.activeAudio = null;
+        this.cleanupActivePlayback();
       }
       onEnd?.();
       if (this.continuousWanted && token === this.speechToken) {
@@ -590,10 +709,17 @@ class VoiceEngine {
     const controller = new AbortController();
     this.activeAbortController = controller;
 
-    const chunks = splitSpeechChunks(text, 340);
-    const chunkPromises = chunks.map((chunk) =>
-      this.fetchNeuralTtsBlobUrl(chunk, dialect, voiceName, controller.signal),
-    );
+    const chunks = splitSpeechChunks(text, 650);
+    const inFlight = new Map<number, Promise<{buffer: ArrayBuffer; mimeType: string} | null>>();
+
+    const getChunkAudio = (idx: number) => {
+      let existing = inFlight.get(idx);
+      if (!existing) {
+        existing = this.fetchNeuralTtsAudio(chunks[idx], dialect, voiceName, controller.signal);
+        inFlight.set(idx, existing);
+      }
+      return existing;
+    };
 
     const playChunkIndex = (idx: number) => {
       if (token !== this.speechToken || finished) return;
@@ -602,15 +728,19 @@ class VoiceEngine {
         return;
       }
 
-      void chunkPromises[idx].then((blobUrl) => {
+      void getChunkAudio(idx).then((payload) => {
         if (token !== this.speechToken || finished) return;
-        if (!blobUrl) {
+        if (!payload) {
           this.speakWithBrowserFallback(chunks.slice(idx).join(' '), rate, token, finish);
           return;
         }
 
-        this.playAudioBlobUrl(
-          blobUrl,
+        if (idx + 1 < chunks.length) {
+          void getChunkAudio(idx + 1);
+        }
+
+        void this.playAudioPayload(
+          payload,
           rate,
           token,
           () => playChunkIndex(idx + 1),
@@ -632,15 +762,7 @@ class VoiceEngine {
       this.activeAbortController.abort();
       this.activeAbortController = null;
     }
-    if (this.activeAudio) {
-      try {
-        this.activeAudio.pause();
-        this.activeAudio.currentTime = 0;
-      } catch {
-        // ignore
-      }
-      this.activeAudio = null;
-    }
+    this.cleanupActivePlayback();
     if (this.isSpeechSynthesisSupported()) {
       window.speechSynthesis.cancel();
     }

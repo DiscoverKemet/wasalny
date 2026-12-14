@@ -21,7 +21,9 @@ import {
   ARABIC_DIALECTS,
   getDialectCopy,
   getDialectDefinition,
+  VOICE_PERSONAS,
   type ArabicDialect,
+  type VoicePersonaId,
 } from '../modules/dialect-voices';
 import {resizeImageFileToDataUrl} from '../modules/smart-tools';
 import {
@@ -102,6 +104,19 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       rate: settings.speechRate,
       dialect: nextDialect,
       voiceName: settings.voiceName,
+    });
+  };
+
+  const handleVoiceChange = (nextVoice: VoicePersonaId) => {
+    triggerHaptic(35, settings.vibrationEnabled);
+    const updated = {...settings, voiceName: nextVoice};
+    onUpdateSettings(updated);
+    voiceEngine.setVoiceConfig(settings.dialect, nextVoice, settings.sosTriggerPhrase);
+    const persona = VOICE_PERSONAS.find((v) => v.id === nextVoice) ?? VOICE_PERSONAS[0];
+    voiceEngine.speak(persona.sampleGreeting(settings.dialect), {
+      rate: settings.speechRate,
+      dialect: settings.dialect,
+      voiceName: nextVoice,
     });
   };
 
@@ -248,7 +263,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       dir="rtl"
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#111827]/50 dark:bg-black/70 p-0 sm:p-4"
     >
-      <div className="w-full max-w-xl max-h-[92dvh] overflow-y-auto bg-[#F8F9FA] dark:bg-[#1E293B] rounded-t-3xl sm:rounded-3xl border border-[#E5E7EB] dark:border-[#334155] p-5 sm:p-6 shadow-xl">
+      <div className="w-full max-w-xl max-h-[92%] overflow-y-auto bg-[#F8F9FA] dark:bg-[#1E293B] rounded-t-3xl sm:rounded-3xl border border-[#E5E7EB] dark:border-[#334155] p-5 sm:p-6 shadow-xl">
         <div className="flex items-center justify-between gap-4 pb-4 border-b border-[#E5E7EB] dark:border-[#334155]">
           <h2
             id="settings-drawer-title"
@@ -317,6 +332,46 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     }`}
                   >
                     {d.label}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* AI Voice Selector */}
+          <section className="py-5 space-y-3.5">
+            <div className="space-y-1">
+              <h3 className="text-base font-bold text-[#111827] dark:text-[#F8FAFC] flex items-center gap-2">
+                <Volume2 className="w-4 h-4 text-[#FF5A1F]" strokeWidth={1.75} aria-hidden="true" />
+                <span>صوت الذكاء الاصطناعي</span>
+              </h3>
+              <p className="text-xs text-[#4B5563] dark:text-[#94A3B8]">
+                اختار الصوت الأنسب ليك وجرب النطق فوراً بلمسة واحدة.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {VOICE_PERSONAS.map((persona) => {
+                const active = settings.voiceName === persona.id;
+                return (
+                  <button
+                    key={persona.id}
+                    type="button"
+                    onClick={() => handleVoiceChange(persona.id)}
+                    aria-pressed={active}
+                    className={`interactive-control min-h-[54px] px-4 py-2.5 rounded-2xl text-right cursor-pointer border transition-colors ${
+                      active
+                        ? 'bg-[#FF5A1F] border-[#FF5A1F] text-white shadow-xs'
+                        : 'bg-white dark:bg-[#0F172A] border-[#E5E7EB] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] hover:border-[#FF5A1F]/50'
+                    }`}
+                  >
+                    <span className="block text-sm font-bold leading-snug">{persona.nameAr}</span>
+                    <span
+                      className={`block text-[11px] mt-0.5 ${
+                        active ? 'text-white/90' : 'text-[#4B5563] dark:text-[#94A3B8]'
+                      }`}
+                    >
+                      {persona.roleAr}
+                    </span>
                   </button>
                 );
               })}

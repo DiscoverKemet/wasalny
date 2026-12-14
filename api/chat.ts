@@ -100,15 +100,36 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
     };
   });
 
+  const attempts: Array<{model: string; useLowThinking: boolean; delayBeforeMs: number}> = [
+    {model: 'gemini-4-hydrogen', useLowThinking: true, delayBeforeMs: 0},
+    {model: 'gemini-3.5-flash-lite', useLowThinking: false, delayBeforeMs: 350},
+    {model: 'gemini-4-hydrogen', useLowThinking: true, delayBeforeMs: 750},
+  ];
+
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents,
-      config: {
-        systemInstruction,
-        thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
-      },
-    });
+    let response: Awaited<ReturnType<GoogleGenAI['models']['generateContent']>> | null = null;
+    let lastError: unknown = new Error('Chat failed.');
+    for (const attempt of attempts) {
+      if (attempt.delayBeforeMs > 0) {
+        await new Promise((r) => setTimeout(r, attempt.delayBeforeMs));
+      }
+      try {
+        response = await ai.models.generateContent({
+          model: attempt.model,
+          contents,
+          config: {
+            systemInstruction,
+            ...(attempt.useLowThinking ? {thinkingConfig: {thinkingLevel: ThinkingLevel.LOW}} : {}),
+          },
+        });
+        break;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    if (!response) {
+      throw lastError;
+    }
 
     const reply = response.text?.replace(/[*#_`]/g, '').trim() ?? '';
     if (!reply) {

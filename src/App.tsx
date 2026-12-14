@@ -32,6 +32,7 @@ import {CameraSkeleton} from './components/CameraSkeleton';
 import {ChatView, type ChatUiMessage} from './components/ChatView';
 import {ContactsModal} from './components/ContactsModal';
 import {OnboardingView} from './components/OnboardingView';
+import {PhoneViewportShell} from './components/PhoneViewportShell';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {SettingsDrawer} from './components/SettingsDrawer';
 import {UiverseAILoader} from './components/uiverse/UiverseAILoader';
@@ -77,6 +78,7 @@ import {
   type TrustedContact,
   type UserSettings,
 } from './modules/storage';
+import {useShouldUsePhoneFrame} from './modules/useDeviceFrame';
 import {useOnlineStatus} from './modules/usePWAInstall';
 import {
   isVisualQuestionTranscript,
@@ -89,6 +91,7 @@ type ExtraPanelTab = 'voice' | 'shortcuts' | 'contacts' | 'offline';
 type AppPage = 'camera' | 'extras' | 'chat';
 
 export default function App() {
+  const usePhoneFrame = useShouldUsePhoneFrame();
   const [settings, setSettings] = useState<UserSettings>(() => loadSettings());
   const [activeMode, setActiveMode] = useState<CameraMode>('live');
   const [activeExtraTab, setActiveExtraTab] = useState<ExtraPanelTab>('voice');
@@ -151,7 +154,7 @@ export default function App() {
 
   useEffect(() => {
     settingsRef.current = settings;
-    voiceEngine.setVoiceConfig(settings.dialect, 'Kore', settings.sosTriggerPhrase);
+    voiceEngine.setVoiceConfig(settings.dialect, settings.voiceName, settings.sosTriggerPhrase);
   }, [settings]);
 
   useEffect(() => {
@@ -455,7 +458,7 @@ export default function App() {
 
     try {
       if (!wasLive) {
-        await new Promise((r) => setTimeout(r, 220));
+        await new Promise((r) => setTimeout(r, 650));
       }
 
       if (!videoRef.current) return;
@@ -555,7 +558,7 @@ export default function App() {
       }
 
       if (!wasLive) {
-        await new Promise((r) => setTimeout(r, 260));
+        await new Promise((r) => setTimeout(r, 650));
       }
 
       if (videoRef.current) {
@@ -605,7 +608,7 @@ export default function App() {
 
       try {
         if (!wasLive) {
-          await new Promise((r) => setTimeout(r, 220));
+          await new Promise((r) => setTimeout(r, 650));
         }
 
         if (!videoRef.current) return;
@@ -899,14 +902,14 @@ export default function App() {
     triggerHaptic(35, settingsRef.current.vibrationEnabled);
     const updated = saveSettings({...settingsRef.current, dialect: nextDialect});
     setSettings(updated);
-    voiceEngine.setVoiceConfig(nextDialect, 'Kore', updated.sosTriggerPhrase);
+    voiceEngine.setVoiceConfig(nextDialect, updated.voiceName, updated.sosTriggerPhrase);
     const label = getDialectDefinition(nextDialect).label;
     const msg = getDialectCopy(nextDialect).dialectChanged(label);
     setCaptionText(msg);
     voiceEngine.speak(msg, {
       rate: updated.speechRate,
       dialect: nextDialect,
-      voiceName: 'Kore',
+      voiceName: updated.voiceName,
     });
   }, []);
 
@@ -1050,11 +1053,21 @@ export default function App() {
             handleSelectDialect(cmd.dialect);
           }
           return;
-        case 'change_voice':
-          voiceEngine.speak(copy.voiceChanged('صوت وصلني المعتمد'), {
-            rate: settingsRef.current.speechRate,
+        case 'change_voice': {
+          const nextVoice = cmd.voiceName ?? settingsRef.current.voiceName;
+          const updated = saveSettings({...settingsRef.current, voiceName: nextVoice});
+          setSettings(updated);
+          voiceEngine.setVoiceConfig(updated.dialect, nextVoice, updated.sosTriggerPhrase);
+          const persona = getVoicePersona(nextVoice);
+          const voiceMsg = copy.voiceChanged(persona.nameAr);
+          setCaptionText(voiceMsg);
+          voiceEngine.speak(voiceMsg, {
+            rate: updated.speechRate,
+            dialect: updated.dialect,
+            voiceName: nextVoice,
           });
           return;
+        }
         case 'preload_offline':
           void handlePreloadOfflineModels();
           return;
@@ -1398,17 +1411,17 @@ export default function App() {
       ...settings,
       userName: payload.userName,
       dialect: payload.dialect,
-      voiceName: 'Kore',
+      voiceName: payload.voiceName,
       hasHeardSafetyNotice: true,
     });
     setSettings(nextSettings);
-    voiceEngine.setVoiceConfig(payload.dialect, 'Kore', nextSettings.sosTriggerPhrase);
+    voiceEngine.setVoiceConfig(payload.dialect, nextSettings.voiceName, nextSettings.sosTriggerPhrase);
     const welcome = getDialectCopy(payload.dialect).welcomeFirstTime(payload.userName);
     setCaptionText(welcome);
     voiceEngine.speak(welcome, {
       rate: nextSettings.speechRate,
       dialect: payload.dialect,
-      voiceName: 'Kore',
+      voiceName: nextSettings.voiceName,
       onEnd: () => {
         if (nextSettings.handsFreeVoice && voiceEngine.isSpeechRecognitionSupported()) {
           voiceEngine.startContinuousListening({
@@ -1425,7 +1438,7 @@ export default function App() {
     const prevHandsFree = settings.handsFreeVoice;
     const saved = saveSettings(next);
     setSettings(saved);
-    voiceEngine.setVoiceConfig(saved.dialect, 'Kore', saved.sosTriggerPhrase);
+    voiceEngine.setVoiceConfig(saved.dialect, saved.voiceName, saved.sosTriggerPhrase);
     if (prevHandsFree !== saved.handsFreeVoice) {
       if (saved.handsFreeVoice) {
         voiceEngine.startContinuousListening({
@@ -1442,13 +1455,15 @@ export default function App() {
 
   if (!settings.userName) {
     return (
-      <OnboardingView
-        initialDialect={settings.dialect}
-        initialVoiceName={settings.voiceName}
-        isLightTheme={settings.theme === 'light'}
-        onToggleTheme={handleThemeToggle}
-        onComplete={handleOnboardingComplete}
-      />
+      <PhoneViewportShell enabled={usePhoneFrame}>
+        <OnboardingView
+          initialDialect={settings.dialect}
+          initialVoiceName={settings.voiceName}
+          isLightTheme={settings.theme === 'light'}
+          onToggleTheme={handleThemeToggle}
+          onComplete={handleOnboardingComplete}
+        />
+      </PhoneViewportShell>
     );
   }
 
@@ -1462,13 +1477,14 @@ export default function App() {
         : 'اوصف اللي قدامي';
 
   const activeDialectDef = getDialectDefinition(settings.dialect);
-  const activeVoicePersona = getVoicePersona('Kore');
+  const activeVoicePersona = getVoicePersona(settings.voiceName);
 
   return (
-    <div
-      dir="rtl"
-      className="relative min-h-[100dvh] text-[#111827] dark:text-[#F8FAFC] flex flex-col"
-    >
+    <PhoneViewportShell enabled={usePhoneFrame}>
+      <div
+        dir="rtl"
+        className="relative flex-1 min-h-full text-[#111827] dark:text-[#F8FAFC] flex flex-col"
+      >
       <UiverseConicPattern className="fixed inset-0 z-0 pointer-events-none" />
 
       {/* Clean Top Navigation Header — Always Fits All Controls Including Extras & Settings */}
@@ -2343,6 +2359,7 @@ export default function App() {
         onUpdateSettings={handleUpdateSettings}
         onPreloadOfflineModels={() => void handlePreloadOfflineModels()}
       />
-    </div>
+      </div>
+    </PhoneViewportShell>
   );
 }
