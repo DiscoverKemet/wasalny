@@ -8,7 +8,7 @@ import {
   type TrustedContact,
 } from '../modules/storage';
 import {voiceEngine} from '../modules/voice-engine';
-import {UiverseAnimatedInput} from './uiverse/UiverseAnimatedInput';
+import {UiverseNeumorphicInput} from './uiverse/UiverseNeumorphicInput';
 
 interface ContactsModalProps {
   isOpen: boolean;
@@ -182,20 +182,22 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
 
         <form onSubmit={handleAddContact} className="space-y-4 pt-1">
           <h3 className="text-sm font-bold text-[#111827] dark:text-[#F8FAFC]">إضافة رقم جديد</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <UiverseAnimatedInput
-              label="الاسم (مثل: أمي)"
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <UiverseNeumorphicInput
+              label="الاسم"
+              placeholder="مثال: أمي"
               value={name}
               onChange={setName}
               maxLength={40}
               required={false}
               ariaLabel="اسم جهة الاتصال"
             />
-            <UiverseAnimatedInput
+            <UiverseNeumorphicInput
               type="tel"
               inputMode="tel"
               dir="ltr"
               label="رقم التليفون"
+              placeholder="01012345678"
               value={phone}
               onChange={setPhone}
               maxLength={18}

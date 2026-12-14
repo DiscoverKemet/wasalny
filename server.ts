@@ -8,7 +8,7 @@ import {createServer as createViteServer} from 'vite';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const FIXED_FISH_VOICE_ID = '2632267c-b664-40fa-8102-d32914b0c4ac';
+const FIXED_FISH_VOICE_ID = 'ac679f7d875a465c9343c92e3b77ea7b';
 
 const DIALECT_STYLES: Record<string, string> = {
   eg: 'Speak in natural, warm, expressive Egyptian Arabic (Cairene dialect). Sound genuinely human, helpful, and conversational—never robotic.',
@@ -28,28 +28,52 @@ async function synthesizeWithFishAudio(
     format: 'mp3',
     mp3_bitrate: 128,
     normalize: true,
-    language: 'ar',
   };
 
-  const response = await fetch('https://api.fish.audio/v1/tts', {
-    method: 'POST',
-    headers: {
+  // Try recommended model first, then fallback models if account tier restricts s3-pro
+  const modelHeaders: Array<string | null> = ['s3-pro', 's2.1-pro', 's2-pro', 's3-pro-free', null];
+
+  for (const modelHeader of modelHeaders) {
+    const headers: Record<string, string> = {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
-      model: 's3-pro',
-    },
-    body: JSON.stringify(payload),
-  });
+    };
+    if (modelHeader) {
+      headers.model = modelHeader;
+    }
 
-  if (!response.ok) return null;
-  const arrayBuffer = await response.arrayBuffer();
-  if (!arrayBuffer || arrayBuffer.byteLength === 0) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
 
-  return {
-    audioBase64: Buffer.from(arrayBuffer).toString('base64'),
-    mimeType: 'audio/mpeg',
-    provider: 'fishaudio',
-  };
+    try {
+      const response = await fetch('https://api.fish.audio/v1/tts', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      if (response.ok) {
+        const arrayBuffer = await response.arrayBuffer();
+        if (arrayBuffer && arrayBuffer.byteLength > 0) {
+          return {
+            audioBase64: Buffer.from(arrayBuffer).toString('base64'),
+            mimeType: 'audio/mpeg',
+            provider: 'fishaudio',
+          };
+        }
+      } else if (![400, 402, 403, 404, 422].includes(response.status)) {
+        // Non-model error (e.g. 401 invalid key or 5xx); stop retrying alternate models
+        return null;
+      }
+    } catch {
+      // Retry next model or timeout gracefully
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return null;
 }
 
 const geminiKey = process.env.GEMINI_API_KEY;
@@ -89,6 +113,10 @@ const VISION_MODE_PROMPTS: Record<string, string> = {
     'أنت مساعد بصري لمستخدم كفيف. افحص الورقة أو العملات النقدية في الصورة بدقة واذكر الفئة والعملة (مثل جنيه مصري أو ريال أو دولار) وإجمالي المبلغ إن وُجدت أكثر من ورقة. إذا لم تظهر عملة واضحة، اطلب منه بلطف تقريب الورقة أو تحسين الإضاءة. أجب بنص عربي مباشر بدون رموز أو تنسيق.',
   medicine:
     'أنت مساعد بصري لمستخدم كفيف. اقرأ علبة الدواء أو المنتج أمامك بدقة واذكر: الاسم التجاري، المادة الفعالة أو الاستخدام إن ظهر، الجرعة، وتاريخ الانتهاء (Expiry) إن كان واضحًا. إذا كان الكلام غير واضح، اطلب تقريب العلبة أو تدويرها. أجب بنص عربي مباشر بدون رموز أو تنسيق.',
+  ocr:
+    'أنت قارئ نصوص ذكي فائق الدقة لمستخدم كفيف. اقرأ كل النص الظاهر في الصورة بدقة متناهية مهما كانت لغته (العربية، الإنجليزية، الفرنسية، الألمانية، الإسبانية، الإيطالية، التركية، الصينية، اليابانية، الكورية، أو أي لغة أخرى، وكذلك الأرقام والتواريخ والأسعار والكتابات اليدوية أو اللافتات والشاشات). التزم حرفياً بما هو مكتوب ولا تخمّن أي كلمة غير واضحة. إذا كان النص بلغة أجنبية، اذكر معناه بالعربية بوضوح مع الحفاظ على الأسماء والأرقام كما هي. إذا لم يوجد نص أو كانت الصورة مهزوزة، أخبره بوضوح واطلب تثبيت الكاميرا أو تقريبها. أجب بنص طبيعي جاهز للنطق الصوتي بدون علامات نجمة أو تنسيق.',
+  describe:
+    'أنت مساعد بصري ذكي فائق الدقة لمستخدم كفيف. صف المشهد أمام الكاميرا بدقة وواقعية تامة: حدد الأشياء والأشخاص واللافتات وأي مخاطر محتملة (مثل درج، عائق، باب، سيارة، كوب، شاشة) مع ذكر الاتجاه (أمامك، على يمينك، على شمالك) والمسافة التقريبية (قريب أو بعيد). اذكر أي نص بارز إن وجد. لا تخمّن أي شيء غير ظاهر في الصورة. اجعل الوصف واضحاً وعملياً في جملتين إلى أربع جمل قصيرة بدون أي رموز أو تنسيق.',
 };
 
 async function startServer() {
@@ -132,9 +160,28 @@ async function startServer() {
         ? body.mimeType
         : 'image/jpeg';
     const mode =
-      body?.mode === 'medicine' ? 'medicine' : body?.mode === 'face' ? 'face' : 'money';
+      body?.mode === 'medicine'
+        ? 'medicine'
+        : body?.mode === 'face'
+          ? 'face'
+          : body?.mode === 'ocr'
+            ? 'ocr'
+            : body?.mode === 'describe'
+              ? 'describe'
+              : 'money';
     const dialect = typeof body?.dialect === 'string' ? body.dialect : 'eg';
-    const dialectRule = VISION_DIALECT_INSTRUCTIONS[dialect] ?? VISION_DIALECT_INSTRUCTIONS.eg;
+    const dialectRule =
+      mode === 'ocr' || mode === 'describe'
+        ? dialect === 'eg'
+          ? 'تحدث بالعامية المصرية الطبيعية والواضحة جدًا، بدقة تامة وبدون اختصار مخل بالنص.'
+          : dialect === 'sa'
+            ? 'تحدث باللهجة الخليجية السعودية الواضحة والمهذبة، بدقة تامة وبدون اختصار مخل بالنص.'
+            : dialect === 'lb'
+              ? 'تحدث باللهجة الشامية السلسة والودودة، بدقة تامة وبدون اختصار مخل بالنص.'
+              : dialect === 'ma'
+                ? 'تحدث بالدارجة المغربية الواضحة والمباشرة، بدقة تامة وبدون اختصار مخل بالنص.'
+                : 'تحدث باللغة العربية الفصحى المبسطة والواضحة، بدقة تامة وبدون اختصار مخل بالنص.'
+        : VISION_DIALECT_INSTRUCTIONS[dialect] ?? VISION_DIALECT_INSTRUCTIONS.eg;
 
     if (mode === 'face') {
       const rawPeople = Array.isArray(body?.knownPeople) ? body.knownPeople : [];
@@ -272,7 +319,12 @@ async function startServer() {
     };
 
     const rawText = typeof body?.text === 'string' ? body.text : '';
-    const cleanText = rawText.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 600);
+    const cleanText = rawText
+      .replace(/[\u0000-\u001F\u007F]/g, ' ')
+      .replace(/[«»*#_~|`]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1200);
     if (!cleanText) {
       res.status(400).json({error: 'Missing text for speech synthesis.'});
       return;

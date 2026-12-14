@@ -1,9 +1,12 @@
 import type {ArabicDialect} from './dialect-voices';
 import type {KnownPerson} from './storage';
 
-export type SmartVisionMode = 'money' | 'medicine';
+export type SmartVisionMode = 'money' | 'medicine' | 'ocr' | 'describe';
 
-export function captureVideoFrameBase64(videoElement: HTMLVideoElement): {
+export function captureVideoFrameBase64(
+  videoElement: HTMLVideoElement,
+  highRes = false,
+): {
   imageBase64: string;
   mimeType: string;
 } {
@@ -11,7 +14,7 @@ export function captureVideoFrameBase64(videoElement: HTMLVideoElement): {
     throw new Error('الكاميرا لسه بتفتح، جرب بعد ثانية.');
   }
 
-  const maxW = 960;
+  const maxW = highRes ? 1440 : 1080;
   const scale = Math.min(1, maxW / videoElement.videoWidth);
   const width = Math.max(1, Math.round(videoElement.videoWidth * scale));
   const height = Math.max(1, Math.round(videoElement.videoHeight * scale));
@@ -25,7 +28,7 @@ export function captureVideoFrameBase64(videoElement: HTMLVideoElement): {
   }
 
   ctx.drawImage(videoElement, 0, 0, width, height);
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+  const dataUrl = canvas.toDataURL('image/jpeg', highRes ? 0.92 : 0.86);
   const imageBase64 = dataUrl.split(',')[1] ?? '';
   if (!imageBase64) {
     throw new Error('تعذر التقاط صورة واضحة.');
@@ -64,9 +67,10 @@ export async function analyzeWithServerVision(
   mode: SmartVisionMode,
   dialect: ArabicDialect,
 ): Promise<string> {
-  const {imageBase64, mimeType} = captureVideoFrameBase64(videoElement);
+  const highRes = mode === 'ocr' || mode === 'medicine';
+  const {imageBase64, mimeType} = captureVideoFrameBase64(videoElement, highRes);
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 14000);
+  const timer = window.setTimeout(() => controller.abort(), 16000);
 
   try {
     const res = await fetch('/api/vision', {

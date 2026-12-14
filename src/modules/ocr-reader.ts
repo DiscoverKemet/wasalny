@@ -1,5 +1,6 @@
 import type {Worker} from 'tesseract.js';
 import {getDialectCopy, type ArabicDialect} from './dialect-voices';
+import {analyzeWithServerVision} from './smart-tools';
 import {sanitizeText} from './storage';
 
 let ocrWorker: Worker | null = null;
@@ -27,14 +28,14 @@ export function isOCRWorkerReady(): boolean {
 }
 
 /**
- * Captures the current video frame onto an offscreen canvas with light contrast
- * normalization to improve OCR accuracy on printed signs and labels.
+ * Captures a high-resolution frame from the camera with mild contrast enhancement
+ * for offline OCR fallback.
  */
 function captureEnhancedFrame(videoElement: HTMLVideoElement): HTMLCanvasElement {
   const width = videoElement.videoWidth || 1280;
   const height = videoElement.videoHeight || 720;
 
-  const maxDim = 1280;
+  const maxDim = 1440;
   const scale = Math.min(1, maxDim / Math.max(width, height));
   const targetW = Math.round(width * scale);
   const targetH = Math.round(height * scale);
@@ -45,7 +46,7 @@ function captureEnhancedFrame(videoElement: HTMLVideoElement): HTMLCanvasElement
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
 
-  ctx.filter = 'contrast(1.25) grayscale(1)';
+  ctx.filter = 'contrast(1.18)';
   ctx.drawImage(videoElement, 0, 0, targetW, targetH);
   return canvas;
 }
@@ -70,6 +71,23 @@ export async function readTextFromVideo(
     };
   }
 
+  // 1. Primary: Multilingual AI Vision reading across all world languages when online
+  if (typeof navigator !== 'undefined' && navigator.onLine) {
+    try {
+      const aiText = await analyzeWithServerVision(videoElement, 'ocr', dialect);
+      if (aiText && aiText.trim().length >= 2) {
+        return {
+          text: aiText.trim(),
+          spokenMessageAr: aiText.trim(),
+          hasText: true,
+        };
+      }
+    } catch {
+      // Fallback cleanly to local Tesseract OCR if AI endpoint is unavailable
+    }
+  }
+
+  // 2. Offline Fallback: Local Tesseract OCR (Arabic + English)
   const worker = await ensureOCRWorker();
   const frameCanvas = captureEnhancedFrame(videoElement);
   const {data} = await worker.recognize(frameCanvas);

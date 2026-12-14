@@ -10,7 +10,7 @@ interface VercelResponseLike {
   json(data: unknown): void;
 }
 
-const FIXED_FISH_VOICE_ID = '2632267c-b664-40fa-8102-d32914b0c4ac';
+const FIXED_FISH_VOICE_ID = 'ac679f7d875a465c9343c92e3b77ea7b';
 
 const DIALECT_STYLES: Record<string, string> = {
   eg: 'Speak in natural, warm, expressive Egyptian Arabic (Cairene dialect). Sound genuinely human, helpful, and conversational—never robotic.',
@@ -30,28 +30,50 @@ async function synthesizeWithFishAudio(
     format: 'mp3',
     mp3_bitrate: 128,
     normalize: true,
-    language: 'ar',
   };
 
-  const response = await fetch('https://api.fish.audio/v1/tts', {
-    method: 'POST',
-    headers: {
+  const modelHeaders: Array<string | null> = ['s3-pro', 's2.1-pro', 's2-pro', 's3-pro-free', null];
+
+  for (const modelHeader of modelHeaders) {
+    const headers: Record<string, string> = {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
-      model: 's3-pro',
-    },
-    body: JSON.stringify(payload),
-  });
+    };
+    if (modelHeader) {
+      headers.model = modelHeader;
+    }
 
-  if (!response.ok) return null;
-  const arrayBuffer = await response.arrayBuffer();
-  if (!arrayBuffer || arrayBuffer.byteLength === 0) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
 
-  return {
-    audioBase64: Buffer.from(arrayBuffer).toString('base64'),
-    mimeType: 'audio/mpeg',
-    provider: 'fishaudio',
-  };
+    try {
+      const response = await fetch('https://api.fish.audio/v1/tts', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      if (response.ok) {
+        const arrayBuffer = await response.arrayBuffer();
+        if (arrayBuffer && arrayBuffer.byteLength > 0) {
+          return {
+            audioBase64: Buffer.from(arrayBuffer).toString('base64'),
+            mimeType: 'audio/mpeg',
+            provider: 'fishaudio',
+          };
+        }
+      } else if (![400, 402, 403, 404, 422].includes(response.status)) {
+        return null;
+      }
+    } catch {
+      // Try next model header gracefully
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return null;
 }
 
 const apiKey = process.env.GEMINI_API_KEY;
@@ -79,7 +101,12 @@ export default async function handler(req: VercelRequestLike, res: VercelRespons
   };
 
   const rawText = typeof body.text === 'string' ? body.text : '';
-  const cleanText = rawText.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 600);
+  const cleanText = rawText
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/[«»*#_~|`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 1200);
   if (!cleanText) {
     res.status(400).json({error: 'Missing text for speech synthesis.'});
     return;

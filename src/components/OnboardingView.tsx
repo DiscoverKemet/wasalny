@@ -17,7 +17,7 @@ import {
 } from '../modules/dialect-voices';
 import {sanitizeText, triggerHaptic} from '../modules/storage';
 import {voiceEngine} from '../modules/voice-engine';
-import {UiverseAnimatedInput} from './uiverse/UiverseAnimatedInput';
+import {UiverseNeumorphicInput} from './uiverse/UiverseNeumorphicInput';
 import {UiverseThemeSwitch} from './uiverse/UiverseThemeSwitch';
 
 interface OnboardingViewProps {
@@ -393,9 +393,10 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               </button>
 
               <div className="pt-1">
-                <UiverseAnimatedInput
+                <UiverseNeumorphicInput
                   id="onboarding-name-input"
-                  label="أو اكتب اسمك الأول (مثال: أحمد)"
+                  label="أو اكتب اسمك الأول"
+                  placeholder="مثال: أحمد"
                   value={nameInput}
                   onChange={setNameInput}
                   inputMode="text"

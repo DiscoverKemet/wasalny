@@ -150,6 +150,50 @@ function detectVoiceMention(norm: string): VoicePersonaId | undefined {
   return undefined;
 }
 
+function formatTextForSpeech(rawText: string): string {
+  if (typeof rawText !== 'string') return '';
+  return rawText
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/[«»"“”*#_~|`]/g, '')
+    .replace(/\s*\.\.\.+\s*/g, '، ')
+    .replace(/[•·]/g, '، ')
+    .replace(/(\d+)\s*[%٪]/g, '$1 في المئة')
+    .replace(/ج\.م/g, 'جنيه مصري')
+    .replace(/ر\.س/g, 'ريال سعودي')
+    .replace(/د\.إ/g, 'درهم إماراتي')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 1200);
+}
+
+function splitSpeechChunks(text: string, maxChunkLen = 340): string[] {
+  if (text.length <= maxChunkLen) return [text];
+
+  const chunks: string[] = [];
+  let remaining = text;
+
+  while (remaining.length > maxChunkLen) {
+    const slice = remaining.slice(0, maxChunkLen);
+    let splitIdx = -1;
+    for (const sep of ['. ', '؟ ', '! ', '، ', ', ', '; ', ' ']) {
+      const idx = slice.lastIndexOf(sep);
+      if (idx > Math.floor(maxChunkLen * 0.45)) {
+        splitIdx = idx + sep.length;
+        break;
+      }
+    }
+    if (splitIdx <= 0) {
+      splitIdx = maxChunkLen;
+    }
+    const piece = remaining.slice(0, splitIdx).trim();
+    if (piece) chunks.push(piece);
+    remaining = remaining.slice(splitIdx).trim();
+  }
+
+  if (remaining) chunks.push(remaining);
+  return chunks;
+}
+
 class VoiceEngine {
   private activeRecognition: SpeechRecognitionInstance | null = null;
   private cachedArabicVoice: SpeechSynthesisVoice | null = null;
@@ -169,6 +213,30 @@ class VoiceEngine {
   private activeAbortController: AbortController | null = null;
   private speechToken = 0;
   private audioCache = new Map<string, string>();
+  private audioUnlocked = false;
+  private pendingBlockedReplay: (() => void) | null = null;
+  private unlockListenerBound = false;
+
+  constructor() {
+    this.setupAudioUnlockListener();
+  }
+
+  private setupAudioUnlockListener(): void {
+    if (typeof window === 'undefined' || this.unlockListenerBound) return;
+    this.unlockListenerBound = true;
+
+    const unlock = () => {
+      this.audioUnlocked = true;
+      if (this.pendingBlockedReplay) {
+        const replay = this.pendingBlockedReplay;
+        this.pendingBlockedReplay = null;
+        replay();
+      }
+    };
+
+    window.addEventListener('pointerdown', unlock, {passive: true});
+    window.addEventListener('keydown', unlock, {passive: true});
+  }
 
   public setVoiceConfig(
     dialect: ArabicDialect,
@@ -292,7 +360,7 @@ class VoiceEngine {
     } else {
       utterance.lang = dialectDef.recognitionLang;
     }
-    utterance.rate = Math.min(1.5, Math.max(0.7, rate));
+    utterance.rate = Math.min(1.4, Math.max(0.75, rate));
     utterance.pitch = 1.0;
     utterance.volume = 1.0;
 
@@ -305,50 +373,111 @@ class VoiceEngine {
       if (token === this.speechToken && !window.speechSynthesis.speaking) {
         finish();
       }
-    }, 9000);
+    }, 15000);
   }
 
   private async fetchNeuralTtsBlobUrl(
     text: string,
     dialect: ArabicDialect,
     voiceName: VoicePersonaId,
-    signal: AbortSignal,
+    outerSignal: AbortSignal,
   ): Promise<string | null> {
     const cacheKey = `${dialect}:${voiceName}:${text}`;
     const cached = this.audioCache.get(cacheKey);
     if (cached) return cached;
 
-    const timeoutId = window.setTimeout(() => {
-      this.activeAbortController?.abort();
-    }, 5500);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (outerSignal.aborted) return null;
 
-    try {
-      const res = await fetch('/api/tts', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({text, dialect, voiceName}),
-        signal,
-      });
+      const reqController = new AbortController();
+      const onOuterAbort = () => reqController.abort();
+      outerSignal.addEventListener('abort', onOuterAbort, {once: true});
+      const timeoutId = window.setTimeout(() => reqController.abort(), 14000);
 
-      if (!res.ok) return null;
-      const data = (await res.json()) as {audioBase64?: string; mimeType?: string};
-      if (!data.audioBase64) return null;
+      try {
+        const res = await fetch('/api/tts', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({text, dialect, voiceName}),
+          signal: reqController.signal,
+        });
 
-      const url = base64ToBlobUrl(data.audioBase64, data.mimeType ?? 'audio/wav');
-      if (this.audioCache.size > 40) {
-        const oldestKey = this.audioCache.keys().next().value;
-        if (oldestKey) {
-          const oldUrl = this.audioCache.get(oldestKey);
-          if (oldUrl) URL.revokeObjectURL(oldUrl);
-          this.audioCache.delete(oldestKey);
+        if (!res.ok) continue;
+        const data = (await res.json()) as {audioBase64?: string; mimeType?: string};
+        if (!data.audioBase64) continue;
+
+        const url = base64ToBlobUrl(data.audioBase64, data.mimeType ?? 'audio/mpeg');
+        if (this.audioCache.size > 48) {
+          const oldestKey = this.audioCache.keys().next().value;
+          if (oldestKey) {
+            const oldUrl = this.audioCache.get(oldestKey);
+            if (oldUrl) URL.revokeObjectURL(oldUrl);
+            this.audioCache.delete(oldestKey);
+          }
         }
+        this.audioCache.set(cacheKey, url);
+        return url;
+      } catch {
+        if (outerSignal.aborted) return null;
+      } finally {
+        window.clearTimeout(timeoutId);
+        outerSignal.removeEventListener('abort', onOuterAbort);
       }
-      this.audioCache.set(cacheKey, url);
-      return url;
+    }
+
+    return null;
+  }
+
+  private playAudioBlobUrl(
+    blobUrl: string,
+    rate: number,
+    token: number,
+    onDone: () => void,
+    onBlockedOrError: () => void,
+  ): void {
+    if (token !== this.speechToken) return;
+    try {
+      const audio = new Audio(blobUrl);
+      audio.volume = 1.0;
+      audio.playbackRate = Math.min(1.4, Math.max(0.75, rate));
+      if ('preservesPitch' in audio) {
+        (audio as HTMLAudioElement & {preservesPitch: boolean}).preservesPitch = true;
+      }
+      this.activeAudio = audio;
+      audio.onended = () => {
+        if (this.activeAudio === audio) {
+          this.activeAudio = null;
+        }
+        onDone();
+      };
+      audio.onerror = () => {
+        if (this.activeAudio === audio) {
+          this.activeAudio = null;
+        }
+        onBlockedOrError();
+      };
+
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            this.audioUnlocked = true;
+          })
+          .catch((err: unknown) => {
+            const name = err instanceof Error ? err.name : '';
+            if (name === 'NotAllowedError' && !this.audioUnlocked && token === this.speechToken) {
+              // Wait for first tap/key gesture to play the exact Fish Audio voice cleanly
+              this.pendingBlockedReplay = () => {
+                if (token !== this.speechToken) return;
+                void audio.play().catch(onBlockedOrError);
+              };
+              return;
+            }
+            onBlockedOrError();
+          });
+      }
     } catch {
-      return null;
-    } finally {
-      window.clearTimeout(timeoutId);
+      onBlockedOrError();
     }
   }
 
@@ -362,7 +491,7 @@ class VoiceEngine {
       onEnd?: () => void;
     } = {},
   ): void {
-    const text = sanitizeText(rawText, 600);
+    const text = formatTextForSpeech(rawText);
     if (!text) {
       options.onEnd?.();
       return;
@@ -397,6 +526,7 @@ class VoiceEngine {
     const finish = () => {
       if (finished) return;
       finished = true;
+      this.pendingBlockedReplay = null;
       if (token === this.speechToken) {
         this.isSpeakingFlag = false;
         this.activeAudio = null;
@@ -416,33 +546,44 @@ class VoiceEngine {
     const controller = new AbortController();
     this.activeAbortController = controller;
 
-    void this.fetchNeuralTtsBlobUrl(text, dialect, voiceName, controller.signal).then((blobUrl) => {
+    const chunks = splitSpeechChunks(text, 340);
+    const chunkPromises = chunks.map((chunk) =>
+      this.fetchNeuralTtsBlobUrl(chunk, dialect, voiceName, controller.signal),
+    );
+
+    const playChunkIndex = (idx: number) => {
       if (token !== this.speechToken || finished) return;
-      if (!blobUrl) {
-        this.speakWithBrowserFallback(text, rate, token, finish);
+      if (idx >= chunks.length) {
+        finish();
         return;
       }
 
-      try {
-        const audio = new Audio(blobUrl);
-        audio.playbackRate = Math.min(1.4, Math.max(0.75, rate));
-        this.activeAudio = audio;
-        audio.onended = finish;
-        audio.onerror = () => {
-          this.speakWithBrowserFallback(text, rate, token, finish);
-        };
-        void audio.play().catch(() => {
-          this.speakWithBrowserFallback(text, rate, token, finish);
-        });
-      } catch {
-        this.speakWithBrowserFallback(text, rate, token, finish);
-      }
-    });
+      void chunkPromises[idx].then((blobUrl) => {
+        if (token !== this.speechToken || finished) return;
+        if (!blobUrl) {
+          this.speakWithBrowserFallback(chunks.slice(idx).join(' '), rate, token, finish);
+          return;
+        }
+
+        this.playAudioBlobUrl(
+          blobUrl,
+          rate,
+          token,
+          () => playChunkIndex(idx + 1),
+          () => {
+            this.speakWithBrowserFallback(chunks.slice(idx).join(' '), rate, token, finish);
+          },
+        );
+      });
+    };
+
+    playChunkIndex(0);
   }
 
   public stopSpeaking(): void {
     this.speechToken += 1;
     this.isSpeakingFlag = false;
+    this.pendingBlockedReplay = null;
     if (this.activeAbortController) {
       this.activeAbortController.abort();
       this.activeAbortController = null;

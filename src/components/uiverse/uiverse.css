@@ -455,7 +455,11 @@
   box-shadow: none;
 }
 
-/* 6. Conic Orange Pattern (smart-lizard-28) */
+/*
+ * 6. Conic Orange Pattern (smart-lizard-28)
+ * From Uiverse.io by catraco - https://uiverse.io/catraco/smart-lizard-28
+ * MIT License, Copyright (c) catraco (Catraco), catraco (Catraco)
+ */
 .uv-conic-pattern {
   width: 100%;
   height: 100%;
@@ -464,3 +468,55 @@
   background-repeat: no-repeat;
   background-color: orange;
 }
+
+/*
+ * 7. Neumorphic Input (dangerous-cat-78)
+ * From Uiverse.io by ercnersoy - https://uiverse.io/ercnersoy/dangerous-cat-78
+ * MIT License, Copyright (c) ercnersoy (Ercan Ersoy)
+ */
+.uv-neumorphic-input {
+  width: 100%;
+  border: none;
+  padding: 1rem;
+  border-radius: 1rem;
+  background: #e8e8e8;
+  color: #111827;
+  box-shadow:
+    20px 20px 60px #c5c5c5,
+    -20px -20px 60px #ffffff;
+  transition: 0.3s;
+}
+
+.uv-neumorphic-input::placeholder {
+  color: #6b7280;
+}
+
+.uv-neumorphic-input:focus {
+  outline-color: #e8e8e8;
+  background: #e8e8e8;
+  box-shadow:
+    inset 20px 20px 60px #c5c5c5,
+    inset -20px -20px 60px #ffffff;
+  transition: 0.3s;
+}
+
+.dark .uv-neumorphic-input {
+  background: #0f172a;
+  color: #f8fafc;
+  box-shadow:
+    12px 12px 30px #070b14,
+    -12px -12px 30px #1e293b;
+}
+
+.dark .uv-neumorphic-input::placeholder {
+  color: #94a3b8;
+}
+
+.dark .uv-neumorphic-input:focus {
+  outline-color: #334155;
+  background: #0f172a;
+  box-shadow:
+    inset 12px 12px 30px #070b14,
+    inset -12px -12px 30px #1e293b;
+}
+

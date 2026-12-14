@@ -416,11 +416,17 @@ export default function App() {
   const handleDescribeOnce = useCallback(async () => {
     const copy = getDialectCopy(settingsRef.current.dialect);
     triggerHaptic(45, settingsRef.current.vibrationEnabled);
+
+    const wasLive = isLiveRef.current;
+    if (wasLive && loopTimerRef.current !== null) {
+      window.clearTimeout(loopTimerRef.current);
+      loopTimerRef.current = null;
+    }
+
     setIsLoadingModel(true);
     setCaptionText(copy.analyzingOnce);
     voiceEngine.speak(copy.analyzingOnce, {rate: settingsRef.current.speechRate});
 
-    const wasLive = isLiveRef.current;
     const camOk = await ensureCameraRunning();
     if (!camOk) {
       setIsLoadingModel(false);
@@ -428,33 +434,78 @@ export default function App() {
     }
 
     try {
+      if (!wasLive) {
+        await new Promise((r) => setTimeout(r, 220));
+      }
+
+      if (!videoRef.current) return;
+
+      // Update local bounding boxes if model is already cached (fast, non-blocking)
+      let localAnalysisPromise: Promise<void> | null = null;
+      if (isVisionModelReady()) {
+        localAnalysisPromise = trackerRef.current
+          .analyzeFrame(
+            videoRef.current,
+            settingsRef.current.announceIntervalMs,
+            true,
+            settingsRef.current.dialect,
+          )
+          .then((analysis) => {
+            setHasCloseObstacle(analysis.hasCloseObstacle);
+            drawDetectionsOverlay(analysis.objects);
+            if (analysis.hasCloseObstacle) {
+              triggerHaptic([90, 50, 90], settingsRef.current.vibrationEnabled);
+            }
+          })
+          .catch(() => {});
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        try {
+          const aiDescription = await analyzeWithServerVision(
+            videoRef.current,
+            'describe',
+            settingsRef.current.dialect,
+          );
+          if (localAnalysisPromise) {
+            await localAnalysisPromise;
+          }
+          setCaptionText(aiDescription);
+          triggerHaptic([40, 40], settingsRef.current.vibrationEnabled);
+          voiceEngine.speak(aiDescription, {rate: settingsRef.current.speechRate});
+          return;
+        } catch {
+          // Fall back cleanly to local COCO-SSD vision if server vision is unavailable
+        }
+      }
+
       await ensureVisionModel();
       setVisionCached(true);
-      if (videoRef.current) {
-        if (!wasLive) {
-          await new Promise((r) => setTimeout(r, 120));
-        }
-        const analysis = await trackerRef.current.analyzeFrame(
-          videoRef.current,
-          settingsRef.current.announceIntervalMs,
-          true,
-          settingsRef.current.dialect,
-        );
-        setHasCloseObstacle(analysis.hasCloseObstacle);
-        drawDetectionsOverlay(analysis.objects);
-        setCaptionText(analysis.summaryAr);
-        if (analysis.hasCloseObstacle) {
-          triggerHaptic([90, 50, 90], settingsRef.current.vibrationEnabled);
-        }
-        voiceEngine.speak(analysis.summaryAr, {rate: settingsRef.current.speechRate});
+      const analysis = await trackerRef.current.analyzeFrame(
+        videoRef.current,
+        settingsRef.current.announceIntervalMs,
+        true,
+        settingsRef.current.dialect,
+      );
+      setHasCloseObstacle(analysis.hasCloseObstacle);
+      drawDetectionsOverlay(analysis.objects);
+      setCaptionText(analysis.summaryAr);
+      if (analysis.hasCloseObstacle) {
+        triggerHaptic([90, 50, 90], settingsRef.current.vibrationEnabled);
       }
+      voiceEngine.speak(analysis.summaryAr, {rate: settingsRef.current.speechRate});
     } catch {
       setCaptionText(copy.describeError);
       voiceEngine.speak(copy.describeError, {rate: settingsRef.current.speechRate});
     } finally {
       setIsLoadingModel(false);
+      if (wasLive && isLiveRef.current) {
+        loopTimerRef.current = window.setTimeout(() => {
+          void runLiveDetectionStep();
+        }, 1600);
+      }
     }
-  }, [drawDetectionsOverlay, ensureCameraRunning]);
+  }, [drawDetectionsOverlay, ensureCameraRunning, runLiveDetectionStep]);
 
   const handleReadOCR = useCallback(async () => {
     const copy = getDialectCopy(settingsRef.current.dialect);
@@ -478,15 +529,20 @@ export default function App() {
     }
 
     try {
-      await ensureOCRWorker();
-      setOcrCached(true);
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        await ensureOCRWorker();
+        setOcrCached(true);
+      }
 
       if (!wasLive) {
-        await new Promise((r) => setTimeout(r, 420));
+        await new Promise((r) => setTimeout(r, 260));
       }
 
       if (videoRef.current) {
         const result = await readTextFromVideo(videoRef.current, settingsRef.current.dialect);
+        if (isOCRWorkerReady()) {
+          setOcrCached(true);
+        }
         setCaptionText(result.spokenMessageAr);
         triggerHaptic(result.hasText ? [40, 40] : 40, settingsRef.current.vibrationEnabled);
         voiceEngine.speak(result.spokenMessageAr, {rate: settingsRef.current.speechRate});
@@ -499,7 +555,7 @@ export default function App() {
       if (wasLive && isLiveRef.current) {
         loopTimerRef.current = window.setTimeout(() => {
           void runLiveDetectionStep();
-        }, 1000);
+        }, 1400);
       }
     }
   }, [ensureCameraRunning, isReadingOCR, runLiveDetectionStep]);
