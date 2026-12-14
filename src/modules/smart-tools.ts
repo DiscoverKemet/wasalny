@@ -147,15 +147,73 @@ export function resizeImageFileToDataUrl(file: File): Promise<string> {
   });
 }
 
+export interface ChatTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export async function chatWithAssistant(params: {
+  messages: ChatTurn[];
+  dialect: ArabicDialect;
+  userName?: string;
+  videoElement?: HTMLVideoElement | null;
+}): Promise<{reply: string; usedCamera: boolean}> {
+  const {messages, dialect, userName, videoElement} = params;
+  let imageBase64: string | undefined;
+  let mimeType: string | undefined;
+  let usedCamera = false;
+
+  if (videoElement && videoElement.readyState >= 2 && videoElement.videoWidth > 0) {
+    try {
+      const snap = captureVideoFrameBase64(videoElement, false);
+      imageBase64 = snap.imageBase64;
+      mimeType = snap.mimeType;
+      usedCamera = true;
+    } catch {
+      usedCamera = false;
+    }
+  }
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 18000);
+
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        messages: messages.slice(-12),
+        dialect,
+        userName,
+        imageBase64,
+        mimeType,
+      }),
+      signal: controller.signal,
+    });
+
+    const data = (await res.json().catch(() => ({}))) as {reply?: string; error?: string};
+    if (!res.ok || !data.reply) {
+      throw new Error(data.error ?? 'تعذر الرد على المحادثة الآن.');
+    }
+    return {
+      reply: data.reply,
+      usedCamera,
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function identifyFaceWithServer(
   videoElement: HTMLVideoElement,
   knownPeople: KnownPerson[],
   dialect: ArabicDialect,
-): Promise<{text: string; matchedName: string | null}> {
+): Promise<{text: string; matchedName: string | null; isPhotoOrScreen?: boolean}> {
   if (knownPeople.length === 0) {
     return {
       text: 'لسه مفيش وجوه متسجلة. قول ده فلان لما يكون قدام الكاميرا، أو ضيف صورته من الإعدادات.',
       matchedName: null,
+      isPhotoOrScreen: false,
     };
   }
 
@@ -193,6 +251,7 @@ export async function identifyFaceWithServer(
     const data = (await res.json().catch(() => ({}))) as {
       text?: string;
       matchedName?: string | null;
+      isPhotoOrScreen?: boolean;
       error?: string;
     };
     if (!res.ok || !data.text) {
@@ -201,6 +260,7 @@ export async function identifyFaceWithServer(
     return {
       text: data.text,
       matchedName: data.matchedName ?? null,
+      isPhotoOrScreen: Boolean(data.isPhotoOrScreen),
     };
   } finally {
     window.clearTimeout(timer);

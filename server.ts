@@ -110,13 +110,21 @@ const VISION_DIALECT_INSTRUCTIONS: Record<string, string> = {
 
 const VISION_MODE_PROMPTS: Record<string, string> = {
   money:
-    'أنت مساعد بصري لمستخدم كفيف. افحص الورقة أو العملات النقدية في الصورة بدقة واذكر الفئة والعملة (مثل جنيه مصري أو ريال أو دولار) وإجمالي المبلغ إن وُجدت أكثر من ورقة. إذا لم تظهر عملة واضحة، اطلب منه بلطف تقريب الورقة أو تحسين الإضاءة. أجب بنص عربي مباشر بدون رموز أو تنسيق.',
+    'أنت مساعد بصري لمستخدم كفيف. أولاً تحقق بوضوح هل العملة حقيقية ممسوكة أو موضوعة على سطح حقيقي أم أنها مجرد صورة عملة معروضة على شاشة موبايل أو كمبيوتر أو ورقة مصورة؛ وإذا كانت على شاشة أو صورة اذكر ذلك فوراً بوضوح. افحص الورقة أو العملات النقدية بدقة واذكر الفئة والعملة (مثل جنيه مصري أو ريال أو دولار) وإجمالي المبلغ إن وُجدت أكثر من ورقة. إذا لم تظهر عملة واضحة، اطلب منه بلطف تقريب الورقة أو تحسين الإضاءة. أجب بنص عربي مباشر بدون رموز أو تنسيق.',
   medicine:
-    'أنت مساعد بصري لمستخدم كفيف. اقرأ علبة الدواء أو المنتج أمامك بدقة واذكر: الاسم التجاري، المادة الفعالة أو الاستخدام إن ظهر، الجرعة، وتاريخ الانتهاء (Expiry) إن كان واضحًا. إذا كان الكلام غير واضح، اطلب تقريب العلبة أو تدويرها. أجب بنص عربي مباشر بدون رموز أو تنسيق.',
+    'أنت مساعد بصري لمستخدم كفيف. اقرأ علبة الدواء أو المنتج أمامك بدقة، ووضح إذا كانت علبة حقيقية أم صورة معروضة على شاشة أو ورقة، واذكر: الاسم التجاري، المادة الفعالة أو الاستخدام إن ظهر، الجرعة، وتاريخ الانتهاء (Expiry) إن كان واضحًا. إذا كان الكلام غير واضح، اطلب تقريب العلبة أو تدويرها. أجب بنص عربي مباشر بدون رموز أو تنسيق.',
   ocr:
-    'أنت قارئ نصوص ذكي فائق الدقة لمستخدم كفيف. اقرأ كل النص الظاهر في الصورة بدقة متناهية مهما كانت لغته (العربية، الإنجليزية، الفرنسية، الألمانية، الإسبانية، الإيطالية، التركية، الصينية، اليابانية، الكورية، أو أي لغة أخرى، وكذلك الأرقام والتواريخ والأسعار والكتابات اليدوية أو اللافتات والشاشات). التزم حرفياً بما هو مكتوب ولا تخمّن أي كلمة غير واضحة. إذا كان النص بلغة أجنبية، اذكر معناه بالعربية بوضوح مع الحفاظ على الأسماء والأرقام كما هي. إذا لم يوجد نص أو كانت الصورة مهزوزة، أخبره بوضوح واطلب تثبيت الكاميرا أو تقريبها. أجب بنص طبيعي جاهز للنطق الصوتي بدون علامات نجمة أو تنسيق.',
+    'أنت قارئ نصوص ذكي فائق الدقة لمستخدم كفيف. اقرأ كل النص الظاهر في الصورة بدقة متناهية مهما كانت لغته (العربية، الإنجليزية، الفرنسية، الألمانية، الإسبانية، الإيطالية، التركية، الصينية، اليابانية، الكورية، أو أي لغة أخرى، وكذلك الأرقام والتواريخ والأسعار والكتابات اليدوية أو اللافتات والشاشات). التزم حرفياً بما هو مكتوب ولا تخمّن أي كلمة غير واضحة. اذكر باختصار إن كان النص على شاشة موبايل/كمبيوتر أو ورقة/كتاب/لافتة حقيقية. إذا كان النص بلغة أجنبية، اذكر معناه بالعربية بوضوح مع الحفاظ على الأسماء والأرقام كما هي. إذا لم يوجد نص أو كانت الصورة مهزوزة، أخبره بوضوح واطلب تثبيت الكاميرا أو تقريبها. أجب بنص طبيعي جاهز للنطق الصوتي بدون علامات نجمة أو تنسيق.',
   describe:
-    'أنت مساعد بصري ذكي فائق الدقة لمستخدم كفيف. صف المشهد أمام الكاميرا بدقة وواقعية تامة: حدد الأشياء والأشخاص واللافتات وأي مخاطر محتملة (مثل درج، عائق، باب، سيارة، كوب، شاشة) مع ذكر الاتجاه (أمامك، على يمينك، على شمالك) والمسافة التقريبية (قريب أو بعيد). اذكر أي نص بارز إن وجد. لا تخمّن أي شيء غير ظاهر في الصورة. اجعل الوصف واضحاً وعملياً في جملتين إلى أربع جمل قصيرة بدون أي رموز أو تنسيق.',
+    'أنت مساعد بصري ذكي فائق الدقة لمستخدم كفيف. أهم قاعدة: فرّق بدقة تامة بين الأشياء/الأشخاص الحقيقيين الموجودين فعلاً في المكان وبين الصور المطبوعة أو البوسترات أو البراويز أو الرسومات أو أي مشهد معروض على شاشة موبايل أو تابلت أو كمبيوتر أو تلفزيون (انتبه لإطار الشاشة أو انعكاس الزجاج أو حواف الورقة أو البكسلات أو سطح الصورة). ابدأ بوضوح بذكر هل ما أمام الكاميرا مشهد حقيقي أم صورة/شاشة تعرض صورة، ثم صف الأشياء والأشخاص واللافتات وأي مخاطر محتملة (مثل درج، عائق، باب، سيارة، كوب) مع الاتجاه (أمامك، على يمينك، على شمالك) والمسافة التقريبية. لا تخمّن أي شيء غير ظاهر. اجعل الوصف واضحاً وعملياً في جملتين إلى أربع جمل قصيرة بدون أي رموز أو تنسيق.',
+};
+
+const CHAT_DIALECT_RULES: Record<string, string> = {
+  eg: 'تحدث بالعامية المصرية الطبيعية والذكية والودودة جداً، كأنك صديق ومساعد شخصي بيفهم كل حاجة.',
+  sa: 'تحدث باللهجة الخليجية السعودية الواضحة والمهذبة والودودة، كأنك مساعد شخصي ذكي يفهم كل شيء.',
+  lb: 'تحدث باللهجة الشامية السلسة واللطيفة، كأنك مساعد شخصي ذكي يفهم كل شيء.',
+  ma: 'تحدث بالدارجة المغربية الواضحة والودودة، كأنك مساعد شخصي ذكي يفهم كل شيء.',
+  msa: 'تحدث باللغة العربية الفصحى المبسطة والسلسة، كأنك مساعد شخصي ذكي يفهم كل شيء.',
 };
 
 async function startServer() {
@@ -200,6 +208,7 @@ async function startServer() {
         res.json({
           text: 'لسه مفيش وجوه متسجلة. قول ده فلان لما يكون قدام الكاميرا، أو ضيف صورته من الإعدادات.',
           matchedName: null,
+          isPhotoOrScreen: false,
         });
         return;
       }
@@ -225,7 +234,7 @@ async function startServer() {
       parts.push({text: 'الصورة المباشرة من الكاميرا الآن:'});
       parts.push({inlineData: {mimeType, data: imageBase64}});
       parts.push({
-        text: 'قارن الوجه في الصورة المباشرة بالصور المرجعية. إذا تطابق مع أحد المسجلين بنسبة واضحة، ضع اسمه في matchedName واذكر في spokenText أنه أمام الكاميرا الآن. إذا لم يطابق أو لم يكن هناك وجه واضح، اجعل matchedName فارغاً (null) واكتب وصفاً مختصراً في spokenText.',
+        text: '1) تحقق أولاً: هل الوجه في الصورة المباشرة هو شخص حقيقي واقف أمام الكاميرا أم مجرد صورة مطبوعة / برواز / شاشة موبايل أو كمبيوتر أو تلفزيون (ضع true في isPhotoOrScreen إذا كانت صورة أو شاشة، وfalse إذا كان شخصاً حقيقياً). 2) قارن الوجه بالصور المرجعية؛ إذا تطابق مع أحد المسجلين بنسبة واضحة ضع اسمه في matchedName. 3) اكتب في spokenText جملة واضحة للمستخدم الكفيف تذكر بوضوح إذا كان شخصاً حقيقياً أم صورة على شاشة أو ورق واسم الشخص إن تطابق.',
       });
 
       try {
@@ -244,18 +253,25 @@ async function startServer() {
                   nullable: true,
                   description: 'Exact saved name if matched, otherwise null.',
                 },
+                isPhotoOrScreen: {
+                  type: Type.BOOLEAN,
+                  description:
+                    'True if the face shown is a printed photo, poster, or displayed on a screen rather than a real person.',
+                },
                 spokenText: {
                   type: Type.STRING,
-                  description: 'Short natural Arabic spoken sentence for the blind user.',
+                  description:
+                    'Short natural Arabic spoken sentence explicitly noting whether it is a real person or a photo/screen.',
                 },
               },
-              required: ['spokenText'],
+              required: ['spokenText', 'isPhotoOrScreen'],
             },
           },
         });
 
         const parsed = JSON.parse((response.text ?? '{}').trim()) as {
           matchedName?: string | null;
+          isPhotoOrScreen?: boolean;
           spokenText?: string;
         };
 
@@ -264,6 +280,7 @@ async function startServer() {
             .replace(/[*#_`]/g, '')
             .trim(),
           matchedName: parsed.matchedName || null,
+          isPhotoOrScreen: Boolean(parsed.isPhotoOrScreen),
         });
         return;
       } catch (err) {
@@ -308,6 +325,92 @@ async function startServer() {
       res.json({text});
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Vision analysis failed.';
+      res.status(502).json({error: message});
+    }
+  });
+
+  app.post('/api/chat', async (req, res) => {
+    if (!visionAi) {
+      res.status(503).json({error: 'Gemini chat service is not configured yet.'});
+      return;
+    }
+
+    const body = req.body as {
+      messages?: unknown;
+      dialect?: unknown;
+      userName?: unknown;
+      imageBase64?: unknown;
+      mimeType?: unknown;
+    };
+
+    const rawMessages = Array.isArray(body?.messages) ? body.messages : [];
+    const messages = rawMessages
+      .filter(
+        (m): m is {role: 'user' | 'assistant'; text: string} =>
+          Boolean(m) &&
+          (m.role === 'user' || m.role === 'assistant') &&
+          typeof m.text === 'string' &&
+          m.text.trim().length > 0,
+      )
+      .slice(-12);
+
+    if (messages.length === 0) {
+      res.status(400).json({error: 'Message text is required.'});
+      return;
+    }
+
+    const dialect = typeof body?.dialect === 'string' ? body.dialect : 'eg';
+    const dialectRule = CHAT_DIALECT_RULES[dialect] ?? CHAT_DIALECT_RULES.eg;
+    const userName = typeof body?.userName === 'string' ? body.userName.trim().slice(0, 40) : '';
+    const imageBase64 = typeof body?.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+    const mimeType =
+      typeof body?.mimeType === 'string' && body.mimeType.startsWith('image/')
+        ? body.mimeType
+        : 'image/jpeg';
+
+    const systemInstruction = `${dialectRule} أنت المساعد الذكي في تطبيق وصلني، تفهم كل المواضيع (المعلومات العامة، النصائح، الترجمة، الحساب، القراءة، الشرح، والدردشة اليومية)${
+      userName ? ` واسم المستخدم هو ${userName}` : ''
+    }. إذا أُرفقت صورة من الكاميرا مع الرسالة، استخدمها بدقة في إجابتك، وفرّق دائماً بوضوح بين الحقيقة والواقع أمام الكاميرا وبين أي صورة مطبوعة أو رسمة أو شاشة موبايل أو تلفزيون أو كمبيوتر. اكتب الرد بنص طبيعي سلس جاهز للنطق الصوتي بدون علامات نجمة أو هاشتاج أو تنسيق معقد.`;
+
+    const contents = messages.map((msg, idx) => {
+      const isLastUser = idx === messages.length - 1 && msg.role === 'user';
+      const parts: Array<{text: string} | {inlineData: {mimeType: string; data: string}}> = [];
+
+      if (isLastUser && imageBase64 && imageBase64.length <= 4_000_000) {
+        parts.push({
+          inlineData: {
+            mimeType,
+            data: imageBase64,
+          },
+        });
+      }
+      parts.push({text: msg.text.trim().slice(0, 2000)});
+
+      return {
+        role: msg.role === 'assistant' ? 'model' : 'user',
+        parts,
+      };
+    });
+
+    try {
+      const response = await visionAi.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
+        config: {
+          systemInstruction,
+          thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
+        },
+      });
+
+      const reply = response.text?.replace(/[*#_`]/g, '').trim() ?? '';
+      if (!reply) {
+        res.status(502).json({error: 'No chat response returned.'});
+        return;
+      }
+
+      res.json({reply});
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Chat failed.';
       res.status(502).json({error: message});
     }
   });

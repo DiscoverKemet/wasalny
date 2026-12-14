@@ -31,6 +31,7 @@ export type VoiceCommandType =
   | 'speed_down'
   | 'open_contacts'
   | 'open_settings'
+  | 'open_chat'
   | 'close_modal'
   | 'preload_offline'
   | 'help'
@@ -148,6 +149,49 @@ function detectVoiceMention(norm: string): VoicePersonaId | undefined {
     }
   }
   return undefined;
+}
+
+export function isVisualQuestionTranscript(rawTranscript: string): boolean {
+  const norm = normalizeArabicForMatch(rawTranscript);
+  if (!norm) return false;
+  return [
+    'صوره',
+    'حقيقي',
+    'حقيقه',
+    'بجد',
+    'شاشه',
+    'موبايل',
+    'تلفزيون',
+    'كمبيوتر',
+    'قدامي',
+    'امامي',
+    'شايف',
+    'بص',
+    'شوف',
+    'وريني',
+    'لون',
+    'لونه',
+    'شكل',
+    'شكله',
+    'مكتوب',
+    'الورقه',
+    'الكلام',
+    'اقرا',
+    'ده ايه',
+    'دي ايه',
+    'اللي قدامي',
+    'في ايدي',
+    'فوق',
+    'تحت',
+    'يمين',
+    'شمال',
+    'يسار',
+    'كم',
+    'كام',
+    'دوا',
+    'علبه',
+    'فلوس',
+  ].some((k) => norm.includes(k));
 }
 
 function formatTextForSpeech(rawText: string): string {
@@ -756,12 +800,25 @@ class VoiceEngine {
       }
     }
 
-    // 11. Open Contacts / Settings / Preload Offline
+    // 11. Open Contacts / Settings / Chat / Preload Offline
     if (norm.includes('جهات الاتصال') || norm.includes('الارقام') || norm.includes('مكالمات')) {
       return {type: 'open_contacts', rawTranscript: clean};
     }
     if (norm.includes('الاعدادات') || norm.includes('اعدادات')) {
       return {type: 'open_settings', rawTranscript: clean};
+    }
+    if (
+      [
+        'افتح الدردشه',
+        'افتح الشات',
+        'الدردشه',
+        'دردشه',
+        'عايز ادردش',
+        'ابدأ دردشه',
+        'شغل الشات',
+      ].some((k) => norm.includes(k))
+    ) {
+      return {type: 'open_chat', rawTranscript: clean};
     }
     if (norm.includes('جهز وضع الطيران') || norm.includes('حمل النماذج') || norm.includes('بدون نت')) {
       return {type: 'preload_offline', rawTranscript: clean};
@@ -794,7 +851,7 @@ class VoiceEngine {
     }
 
     // 11b3. Save Face by voice ("ده أحمد", "دي أمي", "احفظ وش محمد")
-    const invalidFaceNames = new Set([
+    const invalidFaceWords = new Set([
       'ايه',
       'مين',
       'فين',
@@ -806,27 +863,67 @@ class VoiceEngine {
       'حاضر',
       'طيب',
       'الفلوس',
+      'فلوس',
       'الدواء',
       'الدوا',
+      'دوا',
+      'علاج',
       'اللون',
+      'لون',
       'النور',
       'الوقت',
       'الساعه',
       'الصوره',
+      'صوره',
       'الكاميرا',
+      'الشاشه',
+      'شاشه',
+      'موبايل',
+      'كمبيوتر',
+      'تلفزيون',
+      'حقيقه',
+      'حقيقي',
+      'بجد',
+      'ولا',
+      'حاجه',
+      'شيء',
+      'موضوع',
+      'فكره',
+      'كلام',
+      'سؤال',
+      'كتاب',
+      'ورقه',
+      'علبه',
+      'باب',
+      'كرسي',
+      'ترابيزه',
+      'شارع',
+      'عربيه',
       'مش',
       'مفيش',
+      'ليه',
+      'ازاي',
+      'امتي',
+      'هل',
+      'كام',
+      'بكام',
     ]);
-    const extractFaceCandidate = (rawName: string): string | undefined => {
+    const extractFaceCandidate = (rawName: string, strictMode = false): string | undefined => {
+      if (strictMode && (rawTranscript.includes('؟') || rawTranscript.includes('?'))) {
+        return undefined;
+      }
       const cleaned = sanitizeText(
         rawName.replace(/^(اسمه|اسمها)\s+/i, '').trim(),
         36,
       );
       if (!cleaned || cleaned.length < 2) return undefined;
-      const tokens = cleaned.split(' ').filter(Boolean).slice(0, 2);
-      const firstNorm = normalizeArabicForMatch(tokens[0] ?? '');
-      if (!firstNorm || invalidFaceNames.has(firstNorm)) return undefined;
-      const joined = tokens.join(' ');
+      const tokens = cleaned.split(' ').filter(Boolean);
+      if (strictMode && tokens.length > 2) return undefined;
+      const limitedTokens = tokens.slice(0, 2);
+      if (limitedTokens.some((tok) => invalidFaceWords.has(normalizeArabicForMatch(tok)))) {
+        return undefined;
+      }
+      const joined = limitedTokens.join(' ');
       return joined.length >= 2 ? joined : undefined;
     };
 
@@ -841,7 +938,7 @@ class VoiceEngine {
     for (const prefix of explicitFacePrefixes) {
       const idx = norm.indexOf(prefix);
       if (idx !== -1) {
-        const candidate = extractFaceCandidate(norm.slice(idx + prefix.length));
+        const candidate = extractFaceCandidate(norm.slice(idx + prefix.length), false);
         if (candidate) {
           return {type: 'save_face', targetQuery: candidate, rawTranscript: clean};
         }
@@ -851,7 +948,7 @@ class VoiceEngine {
     const demoPrefixes = ['ده ', 'دي ', 'هذا ', 'هذه '];
     for (const prefix of demoPrefixes) {
       if (norm.startsWith(prefix)) {
-        const candidate = extractFaceCandidate(norm.slice(prefix.length));
+        const candidate = extractFaceCandidate(norm.slice(prefix.length), true);
         if (candidate) {
           return {type: 'save_face', targetQuery: candidate, rawTranscript: clean};
         }
@@ -887,9 +984,11 @@ class VoiceEngine {
 
     // 12. Read OCR Text
     if (
-      ['اقرا', 'قراءه', 'النص', 'مكتوب', 'ورقه', 'لافته', 'كتاب', 'يافطه', 'read'].some((k) =>
+      ['اقرا النص', 'اقرا الكلام', 'اقرا الورقه', 'اقرا اللي مكتوب', 'مكتوب ايه', 'read'].some((k) =>
         norm.includes(k),
-      )
+      ) ||
+      norm === 'اقرا' ||
+      norm === 'قراءه'
     ) {
       return {type: 'read_ocr', rawTranscript: clean};
     }
@@ -903,22 +1002,23 @@ class VoiceEngine {
       return {type: 'start_live', rawTranscript: clean};
     }
 
-    // 14. Describe what's ahead
+    // 14. Describe what's ahead (specific scene queries; general questions go to AI chat!)
     if (
       [
-        'قدامي',
-        'امامي',
-        'وصف',
-        'اوصف',
-        'المكان',
-        'ايه',
-        'وش',
-        'شو',
-        'شنو',
-        'ماذا',
-        'شوف',
-        'حولي',
-        'شايف',
+        'ايه اللي قدامي',
+        'وش قدامي',
+        'شو قدامي',
+        'شو في قدامي',
+        'شنو قدامي',
+        'ماذا امامي',
+        'قدامي ايه',
+        'امامي ايه',
+        'اوصف المكان',
+        'اوصف اللي قدامي',
+        'اوصفلي المكان',
+        'وصف المكان',
+        'اللي حولي',
+        'شايف ايه',
         'describe',
       ].some((k) => norm.includes(k))
     ) {

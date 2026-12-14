@@ -10,6 +10,7 @@ import {
   FileText,
   Globe,
   HardDriveDownload,
+  MessageCircle,
   Mic,
   MicOff,
   OctagonX,
@@ -28,6 +29,7 @@ import {
   ZapOff,
 } from 'lucide-react';
 import {CameraSkeleton} from './components/CameraSkeleton';
+import {ChatView, type ChatUiMessage} from './components/ChatView';
 import {ContactsModal} from './components/ContactsModal';
 import {OnboardingView} from './components/OnboardingView';
 import {PWAInstallButton} from './components/PWAInstallButton';
@@ -58,6 +60,7 @@ import {
   analyzeColorAndLightFromVideo,
   analyzeWithServerVision,
   captureFaceDataUrl,
+  chatWithAssistant,
   detectBarcodeFromVideo,
   getCurrentLocationUrl,
   identifyFaceWithServer,
@@ -75,11 +78,15 @@ import {
   type UserSettings,
 } from './modules/storage';
 import {useOnlineStatus} from './modules/usePWAInstall';
-import {voiceEngine, type ParsedVoiceCommand} from './modules/voice-engine';
+import {
+  isVisualQuestionTranscript,
+  voiceEngine,
+  type ParsedVoiceCommand,
+} from './modules/voice-engine';
 
 type CameraMode = 'live' | 'ocr' | 'describe';
 type ExtraPanelTab = 'voice' | 'shortcuts' | 'contacts' | 'offline';
-type AppPage = 'camera' | 'extras';
+type AppPage = 'camera' | 'extras' | 'chat';
 
 export default function App() {
   const [settings, setSettings] = useState<UserSettings>(() => loadSettings());
@@ -111,6 +118,9 @@ export default function App() {
     numbers: string[];
     message: string;
   } | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatUiMessage[]>([]);
+  const [isChatSending, setIsChatSending] = useState(false);
+  const [chatAttachCamera, setChatAttachCamera] = useState(true);
 
   const isOnline = useOnlineStatus();
 
@@ -127,7 +137,17 @@ export default function App() {
   const lastFaceCheckRef = useRef(0);
   const isCheckingFaceRef = useRef(false);
   const lastAnnouncedFaceRef = useRef<{name: string; at: number}>({name: '', at: 0});
+  const chatMessagesRef = useRef<ChatUiMessage[]>([]);
+  const chatAttachCameraRef = useRef(true);
   const commandHandlerRef = useRef<(cmd: ParsedVoiceCommand) => void>(() => {});
+
+  useEffect(() => {
+    chatMessagesRef.current = chatMessages;
+  }, [chatMessages]);
+
+  useEffect(() => {
+    chatAttachCameraRef.current = chatAttachCamera;
+  }, [chatAttachCamera]);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -890,6 +910,107 @@ export default function App() {
     });
   }, []);
 
+  const handleSendChatMessage = useCallback(
+    async (rawText: string, options?: {speakReply?: boolean; forceCamera?: boolean}) => {
+      const cleanText = rawText
+        .replace(/[\u0000-\u001F\u007F]/g, ' ')
+        .trim()
+        .slice(0, 1200);
+      if (!cleanText) return;
+
+      const userMsg: ChatUiMessage = {
+        id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: 'user',
+        text: cleanText,
+      };
+      const updatedHistory = [...chatMessagesRef.current, userMsg].slice(-24);
+      chatMessagesRef.current = updatedHistory;
+      setChatMessages(updatedHistory);
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const offlineReply = 'محتاجين إنترنت للدردشة والأسئلة الذكية. الأوامر الأساسية والمساعدة بدون نت شغالين عادي.';
+        const botMsg: ChatUiMessage = {
+          id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'assistant',
+          text: offlineReply,
+        };
+        const withBot = [...chatMessagesRef.current, botMsg].slice(-24);
+        chatMessagesRef.current = withBot;
+        setChatMessages(withBot);
+        setCaptionText(offlineReply);
+        if (options?.speakReply !== false) {
+          voiceEngine.speak(offlineReply, {rate: settingsRef.current.speechRate});
+        }
+        return;
+      }
+
+      const wasLive = isLiveRef.current;
+      if (wasLive && loopTimerRef.current !== null) {
+        window.clearTimeout(loopTimerRef.current);
+        loopTimerRef.current = null;
+      }
+
+      setIsChatSending(true);
+      setIsLoadingModel(true);
+      try {
+        const wantCamera = options?.forceCamera ?? chatAttachCameraRef.current;
+        let cameraEl: HTMLVideoElement | null = null;
+
+        if (wantCamera) {
+          const alreadyActive = Boolean(
+            streamRef.current && videoRef.current && videoRef.current.readyState >= 2,
+          );
+          if (alreadyActive) {
+            cameraEl = videoRef.current;
+          } else if (options?.forceCamera || isVisualQuestionTranscript(cleanText)) {
+            const camOk = await ensureCameraRunning();
+            if (camOk && videoRef.current) {
+              await new Promise((r) => setTimeout(r, 240));
+              cameraEl = videoRef.current;
+            }
+          }
+        }
+
+        const {reply, usedCamera} = await chatWithAssistant({
+          messages: updatedHistory.map((m) => ({role: m.role, text: m.text})),
+          dialect: settingsRef.current.dialect,
+          userName: settingsRef.current.userName,
+          videoElement: cameraEl,
+        });
+
+        const botMsg: ChatUiMessage = {
+          id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'assistant',
+          text: reply,
+          usedCamera,
+        };
+        const withBot = [...chatMessagesRef.current, botMsg].slice(-24);
+        chatMessagesRef.current = withBot;
+        setChatMessages(withBot);
+        setCaptionText(reply);
+        triggerHaptic([35, 30], settingsRef.current.vibrationEnabled);
+        if (options?.speakReply !== false) {
+          voiceEngine.speak(reply, {rate: settingsRef.current.speechRate});
+        }
+      } catch {
+        const errReply = 'معرفتش أوصل للرد دلوقتي، جرب تسألني تاني بعد لحظة.';
+        setCaptionText(errReply);
+        if (options?.speakReply !== false) {
+          voiceEngine.speak(errReply, {rate: settingsRef.current.speechRate});
+        }
+      } finally {
+        setIsChatSending(false);
+        setIsLoadingModel(false);
+        if (wasLive && isLiveRef.current) {
+          loopTimerRef.current = window.setTimeout(() => {
+            void runLiveDetectionStep();
+          }, 1600);
+        }
+      }
+    },
+    [ensureCameraRunning, runLiveDetectionStep],
+  );
+
   const executeVoiceCommand = useCallback(
     (cmd: ParsedVoiceCommand) => {
       const copy = getDialectCopy(settingsRef.current.dialect);
@@ -909,11 +1030,18 @@ export default function App() {
         case 'close_modal':
           setIsContactsOpen(false);
           setIsSettingsOpen(false);
+          setActivePage('camera');
           voiceEngine.speak(copy.backHome, {rate: settingsRef.current.speechRate});
           return;
         case 'open_settings':
           setIsSettingsOpen(true);
           voiceEngine.speak(copy.openedSettings, {
+            rate: settingsRef.current.speechRate,
+          });
+          return;
+        case 'open_chat':
+          setActivePage('chat');
+          voiceEngine.speak('فتحت الدردشة، اسألني أي حاجة أو اتكلم معايا.', {
             rate: settingsRef.current.speechRate,
           });
           return;
@@ -1071,6 +1199,13 @@ export default function App() {
           return;
         }
         default: {
+          if (typeof navigator !== 'undefined' && navigator.onLine && cmd.rawTranscript.trim()) {
+            void handleSendChatMessage(cmd.rawTranscript, {
+              speakReply: true,
+              forceCamera: isVisualQuestionTranscript(cmd.rawTranscript),
+            });
+            return;
+          }
           const unknownMsg = copy.unknownCommand(cmd.rawTranscript);
           setCaptionText(unknownMsg);
           voiceEngine.speak(unknownMsg, {rate: settingsRef.current.speechRate});
@@ -1086,6 +1221,7 @@ export default function App() {
       handleRecognizeFace,
       handleSaveFace,
       handleSelectDialect,
+      handleSendChatMessage,
       handleSmartVision,
       initiatePhoneCall,
       initiateSMS,
@@ -1443,12 +1579,31 @@ export default function App() {
               type="button"
               onClick={() => {
                 triggerHaptic(35, settings.vibrationEnabled);
+                setActivePage((prev) => (prev === 'chat' ? 'camera' : 'chat'));
+              }}
+              aria-pressed={activePage === 'chat'}
+              aria-label={activePage === 'chat' ? 'الرجوع لصفحة الكاميرا' : 'فتح الدردشة'}
+              title="دردشة وصلني"
+              className={`interactive-control h-9 px-2 sm:px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                activePage === 'chat'
+                  ? 'bg-[#FF5A1F] border-[#FF5A1F] text-white'
+                  : 'bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border-[#FF5A1F]/40 text-[#FF5A1F] hover:bg-[#FF5A1F] hover:text-white'
+              }`}
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" strokeWidth={1.9} aria-hidden="true" />
+              <span className="hidden sm:inline text-xs font-extrabold whitespace-nowrap">دردشة</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(35, settings.vibrationEnabled);
                 setActivePage((prev) => (prev === 'extras' ? 'camera' : 'extras'));
               }}
               aria-pressed={activePage === 'extras'}
               aria-label={activePage === 'extras' ? 'الرجوع لصفحة الكاميرا' : 'فتح القائمة الإضافية'}
               title="القائمة الإضافية"
-              className={`interactive-control h-9 px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+              className={`interactive-control h-9 px-2 sm:px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 cursor-pointer ${
                 activePage === 'extras'
                   ? 'bg-[#FF5A1F] border-[#FF5A1F] text-white'
                   : 'bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border-[#FF5A1F]/40 text-[#FF5A1F] hover:bg-[#FF5A1F] hover:text-white'
@@ -1953,8 +2108,19 @@ export default function App() {
 
                       <button
                         type="button"
+                        onClick={() => setActivePage('chat')}
+                        className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border border-[#FF5A1F]/40 text-right hover:bg-[#FF5A1F] hover:text-white cursor-pointer flex items-center gap-2.5 group"
+                      >
+                        <MessageCircle className="w-4 h-4 text-[#FF5A1F] group-hover:text-white shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                        <span className="text-sm font-bold text-[#FF5A1F] group-hover:text-white">
+                          دردشة مع وصلني
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => void handleEmergencySOS()}
-                        className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border border-[#FF5A1F]/40 text-right hover:bg-[#FF5A1F] hover:text-white cursor-pointer flex items-center gap-2.5 group col-span-2 sm:col-span-1"
+                        className="interactive-control min-h-[54px] p-3 rounded-2xl bg-[#FFF5F0] dark:bg-[#FF5A1F]/15 border border-[#FF5A1F]/40 text-right hover:bg-[#FF5A1F] hover:text-white cursor-pointer flex items-center gap-2.5 group"
                       >
                         <Siren className="w-4 h-4 text-[#FF5A1F] group-hover:text-white shrink-0" strokeWidth={1.75} aria-hidden="true" />
                         <span className="text-sm font-bold text-[#FF5A1F] group-hover:text-white">
@@ -2129,6 +2295,26 @@ export default function App() {
               </button>
             </section>
           </div>
+        )}
+
+        {/* Page 3: Conversational Multimodal Chat */}
+        {activePage === 'chat' && (
+          <ChatView
+            messages={chatMessages}
+            isSending={isChatSending}
+            attachCamera={chatAttachCamera}
+            isListeningMic={isListeningMic}
+            speechRate={settings.speechRate}
+            vibrationEnabled={settings.vibrationEnabled}
+            onToggleAttachCamera={() => setChatAttachCamera((prev) => !prev)}
+            onSendMessage={(text) => void handleSendChatMessage(text, {speakReply: true})}
+            onVoicePrompt={handleVoiceAssistantOnce}
+            onClearChat={() => {
+              chatMessagesRef.current = [];
+              setChatMessages([]);
+            }}
+            onBackToCamera={() => setActivePage('camera')}
+          />
         )}
       </main>
 
