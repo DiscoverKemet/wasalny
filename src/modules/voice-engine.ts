@@ -282,40 +282,44 @@ class VoiceEngine {
     }
   }
 
+  private tryUnlockAudio(): void {
+    const ctx = this.getAudioContext();
+    if (ctx) {
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      if (!this.audioUnlocked) {
+        try {
+          const silent = ctx.createBuffer(1, 1, 22050);
+          const src = ctx.createBufferSource();
+          src.buffer = silent;
+          src.connect(ctx.destination);
+          src.start(0);
+        } catch {
+          // ignore silent unlock errors
+        }
+      }
+    }
+    this.audioUnlocked = true;
+    if (this.pendingBlockedReplay) {
+      const replay = this.pendingBlockedReplay;
+      this.pendingBlockedReplay = null;
+      replay();
+    }
+  }
+
   private setupAudioUnlockListener(): void {
     if (typeof window === 'undefined' || this.unlockListenerBound) return;
     this.unlockListenerBound = true;
 
     const unlock = () => {
-      const ctx = this.getAudioContext();
-      if (ctx) {
-        if (ctx.state === 'suspended') {
-          void ctx.resume().catch(() => {});
-        }
-        if (!this.audioUnlocked) {
-          try {
-            const silent = ctx.createBuffer(1, 1, 22050);
-            const src = ctx.createBufferSource();
-            src.buffer = silent;
-            src.connect(ctx.destination);
-            src.start(0);
-          } catch {
-            // ignore silent unlock errors
-          }
-        }
-      }
-      this.audioUnlocked = true;
-      if (this.pendingBlockedReplay) {
-        const replay = this.pendingBlockedReplay;
-        this.pendingBlockedReplay = null;
-        replay();
-      }
+      this.tryUnlockAudio();
     };
 
-    window.addEventListener('pointerdown', unlock, {passive: true});
-    window.addEventListener('touchstart', unlock, {passive: true});
-    window.addEventListener('keydown', unlock, {passive: true});
-    window.addEventListener('click', unlock, {passive: true});
+    window.addEventListener('pointerdown', unlock, {capture: true, passive: true});
+    window.addEventListener('touchstart', unlock, {capture: true, passive: true});
+    window.addEventListener('keydown', unlock, {capture: true, passive: true});
+    window.addEventListener('click', unlock, {capture: true, passive: true});
   }
 
   public setVoiceConfig(
@@ -430,6 +434,15 @@ class VoiceEngine {
       return;
     }
 
+    try {
+      window.speechSynthesis.cancel();
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
+    } catch {
+      // ignore synthesis reset errors
+    }
+
     const utterance = new SpeechSynthesisUtterance(text);
     const voice = this.resolveArabicVoice();
     const dialectDef = getDialectDefinition(this.activeDialect);
@@ -487,7 +500,22 @@ class VoiceEngine {
           signal: reqController.signal,
         });
 
-        if (!res.ok) continue;
+        if (!res.ok) {
+          if (res.status === 503 || res.status === 400 || res.status === 405) {
+            return null;
+          }
+          if (res.status === 502) {
+            const errText = await res.text().catch(() => '');
+            if (errText.includes('not configured')) {
+              return null;
+            }
+          }
+          continue;
+        }
+        const contentType = res.headers.get('content-type') ?? '';
+        if (!contentType.includes('application/json')) {
+          return null;
+        }
         const data = (await res.json()) as {audioBase64?: string; mimeType?: string};
         if (!data.audioBase64) continue;
 
@@ -667,6 +695,8 @@ class VoiceEngine {
       voiceName = this.activeVoiceName,
       onEnd,
     } = options;
+
+    this.tryUnlockAudio();
 
     if (interrupt) {
       this.stopSpeaking();
