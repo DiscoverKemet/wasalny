@@ -810,7 +810,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               </span>
             </button>
 
-            <PWAInstallButton vibrationEnabled={settings.vibrationEnabled} fullWidth />
+            <PWAInstallButton vibrationEnabled={settings.vibrationEnabled} fullWidth alwaysShow />
           </section>
 
           {/* Safety Disclaimer */}

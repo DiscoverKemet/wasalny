@@ -33,7 +33,6 @@ import {ChatView, type ChatUiMessage} from './components/ChatView';
 import {ContactsModal} from './components/ContactsModal';
 import {OnboardingView} from './components/OnboardingView';
 import {PhoneViewportShell} from './components/PhoneViewportShell';
-import {PWAInstallButton} from './components/PWAInstallButton';
 import {SettingsDrawer} from './components/SettingsDrawer';
 import {UiverseAILoader} from './components/uiverse/UiverseAILoader';
 import {UiverseConicPattern} from './components/uiverse/UiverseConicPattern';
@@ -2330,7 +2329,6 @@ export default function App() {
                       >
                         {isCachingModels ? 'جاري تجهيز النماذج...' : 'جهّز للشغل بدون نت'}
                       </button>
-                      <PWAInstallButton vibrationEnabled={settings.vibrationEnabled} />
                     </div>
 
                     <div className="pt-3 border-t border-[#E5E7EB] dark:border-[#334155] flex items-start gap-2 text-xs text-[#4B5563] dark:text-[#94A3B8]">
